@@ -1,0 +1,15 @@
+server_url: http://127.0.0.1:8080
+listen_addr: 0.0.0.0:8080
+db_path: ./headscale.db
+noise_private_key_path: ./noise_private.key
+ip_prefixes:
+  - 100.64.0.0/10
+  - fd7a:115c:a1e0::/48
+dns:
+  base_domain: btc.zoa
+  magic_dns: true
+  nameservers:
+    - 1.1.1.1
+derp:
+  urls:
+    - https://controlplane.tailscale.com/derpmap/default

@@ -1,0 +1,981 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>headscale-rs — 技術仕様書・API リファレンス・運用ガイド</title>
+  <style>
+    :root {
+      --bg: #f8fafc;
+      --surface: #ffffff;
+      --border: #e2e8f0;
+      --text: #0f172a;
+      --muted: #475569;
+      --accent: #0f766e;
+      --accent-dark: #115e59;
+      --accent-soft: #f0fdfa;
+      --blue: #1d4ed8;
+      --blue-soft: #eff6ff;
+      --warn-bg: #fffbeb;
+      --warn-border: #f59e0b;
+      --code-bg: #f1f5f9;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 6px 0 14px 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: "Segoe UI", "BIZ UDPGothic", "Meiryo", "Yu Gothic UI", "Hiragino Kaku Gothic ProN", "Hiragino Sans", sans-serif;
+      font-size: 16px;
+      line-height: 1.68;
+    }
+    main {
+      width: 99%;
+      max-width: 99vw;
+      margin: 0 auto;
+      padding: 8px 10px 14px 10px;
+    }
+    header {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-left: 5px solid var(--accent);
+      border-radius: 6px;
+      padding: 12px 14px;
+      margin-bottom: 8px;
+    }
+    h1 {
+      margin: 0 0 6px 0;
+      font-size: clamp(24px, 3vw, 34px);
+      line-height: 1.26;
+    }
+    h2 {
+      margin: 0 0 8px 0;
+      font-size: clamp(22px, 2vw, 24px);
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 4px;
+    }
+    h3 {
+      margin: 8px 0 6px 0;
+      font-size: 1.1rem;
+    }
+    p { margin: 4px 0 8px 0; }
+    ul, ol { margin: 4px 0 8px 0; padding-left: 22px; }
+    section {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 9px 11px;
+      margin-bottom: 8px;
+    }
+    code, pre {
+      font-family: "Cascadia Mono", "Consolas", "BIZ UDGothic", "Meiryo", ui-monospace, monospace;
+    }
+    code {
+      font-size: 0.9rem;
+      background: var(--code-bg);
+      padding: 1px 5px;
+      border-radius: 4px;
+    }
+    pre {
+      font-size: 0.88rem;
+      background: #0f172a;
+      color: #f8fafc;
+      padding: 9px 11px;
+      border-radius: 6px;
+      overflow-x: auto;
+      margin: 6px 0;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.93rem;
+      margin: 6px 0;
+    }
+    th, td {
+      border: 1px solid var(--border);
+      padding: 6px 8px;
+      text-align: left;
+      vertical-align: top;
+    }
+    th {
+      background: var(--code-bg);
+      font-weight: 600;
+    }
+    .badge {
+      display: inline-block;
+      background: var(--accent-soft);
+      color: var(--accent);
+      border: 1px solid #99f6e4;
+      border-radius: 999px;
+      padding: 2px 10px;
+      font-size: 0.84rem;
+      font-weight: 600;
+      margin: 0 5px 4px 0;
+    }
+    .pill {
+      display: inline-block;
+      font-size: 0.78rem;
+      font-weight: 700;
+      padding: 1px 7px;
+      border-radius: 4px;
+      white-space: nowrap;
+    }
+    .pill-get { background: #dbeafe; color: #1e40af; }
+    .pill-post { background: #dcfce7; color: #166534; }
+    .pill-noise { background: #f3e8ff; color: #6b21a8; }
+    .pill-opt { background: #f1f5f9; color: #475569; }
+    .tab-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-bottom: 8px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px 8px;
+    }
+    .tab-btn {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: #f8fafc;
+      color: var(--text);
+      font-family: inherit;
+      font-size: 0.93rem;
+      font-weight: 600;
+      padding: 6px 12px;
+      border-radius: 5px;
+      cursor: pointer;
+      transition: background 0.15s, border-color 0.15s, color 0.15s;
+    }
+    .tab-btn:hover {
+      background: var(--accent-soft);
+      border-color: var(--accent);
+    }
+    .tab-btn.active {
+      background: var(--accent);
+      border-color: var(--accent-dark);
+      color: #ffffff;
+    }
+    .tab-panel { display: none; }
+    .tab-panel.active { display: block; }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+      gap: 8px;
+    }
+    .card {
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 8px 10px;
+      background: #fcfcfd;
+      break-inside: avoid;
+    }
+    .callout {
+      background: var(--warn-bg);
+      border: 1px solid #fde68a;
+      border-left: 4px solid var(--warn-border);
+      border-radius: 6px;
+      padding: 8px 10px;
+      margin: 6px 0;
+      break-inside: avoid;
+    }
+    .info-box {
+      background: var(--blue-soft);
+      border: 1px solid #bfdbfe;
+      border-left: 4px solid var(--blue);
+      border-radius: 6px;
+      padding: 8px 10px;
+      margin: 6px 0;
+      break-inside: avoid;
+    }
+    .diagram-box {
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 8px;
+      background: #ffffff;
+      margin-bottom: 8px;
+      break-inside: avoid;
+    }
+    .diagram-caption {
+      text-align: center;
+      font-size: 0.88rem;
+      color: var(--muted);
+      margin-top: 4px;
+    }
+    svg {
+      max-width: 100%;
+      height: auto;
+      display: block;
+      margin: 2px auto;
+    }
+    svg text { font-family: inherit; }
+    .svg-mono {
+      font-family: "Cascadia Mono", "Consolas", "BIZ UDGothic", "Meiryo", ui-monospace, monospace;
+    }
+    @media print {
+      html { font-size: 11pt; }
+      .tab-bar { display: none; }
+      .tab-panel { display: block !important; }
+      h2, h3 { break-after: avoid; }
+      .card, .callout, .info-box, .diagram-box, tr, svg { break-inside: avoid; }
+      svg { min-width: 0 !important; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <div>
+        <span class="badge">Rust 2024 / 警告 0 件</span>
+        <span class="badge">TS2021 Noise_IK + HTTP/2</span>
+        <span class="badge">Caddy HTTPS 連携</span>
+        <span class="badge">Web ログイン (AuthURL / Followup)</span>
+        <span class="badge">Exit Node &amp; Subnet Router</span>
+        <span class="badge">DERPMap マージ配信</span>
+        <span class="badge">HuJSON ACL エンジン</span>
+      </div>
+      <h1>headscale-rs 技術仕様書・API リファレンス・運用ガイド</h1>
+      <p>Tailscale 互換セルフホスト型コントロールプレーン（<code>juanfont/headscale</code>）の純 Rust 実装です。セクションごとに分類した 7 タブ構成で、全体設計・処理フロー・Client API・管理 API/CLI・環境設定・実機検証・Caddy 連携を網羅します。</p>
+    </header>
+
+    <nav class="tab-bar" role="tablist" aria-label="ドキュメント分類タブ">
+      <button class="tab-btn active" role="tab" aria-selected="true" data-tab="overview">1. 概要・構成図</button>
+      <button class="tab-btn" role="tab" aria-selected="false" data-tab="flow">2. 処理フロー（TS2021）</button>
+      <button class="tab-btn" role="tab" aria-selected="false" data-tab="client-api">3. Client → Headscale API</button>
+      <button class="tab-btn" role="tab" aria-selected="false" data-tab="admin-api">4. 管理 REST API &amp; CLI</button>
+      <button class="tab-btn" role="tab" aria-selected="false" data-tab="config">5. 環境構築・設定（ACL / DERP）</button>
+      <button class="tab-btn" role="tab" aria-selected="false" data-tab="verify">6. 接続・Exit Node・検証</button>
+      <button class="tab-btn" role="tab" aria-selected="false" data-tab="caddy">7. Caddy 連携 &amp; Docker</button>
+    </nav>
+
+    <!-- =================================================================== -->
+    <!-- TAB 1: 概要・構成図（論理構成図 + インフラ構成図 + モジュール一覧）   -->
+    <!-- =================================================================== -->
+    <div id="tab-overview" class="tab-panel active" role="tabpanel">
+      <section>
+        <h2>図 1-1: Client・Caddy・headscale-rs 全体論理構成図</h2>
+        <div class="diagram-box">
+          <svg viewBox="0 0 980 286" width="980" height="286" role="img" aria-label="図 1-1: Client・Caddy・headscale-rs 全体論理構成図">
+            <rect x="8" y="14" width="204" height="118" rx="6" fill="#f0fdfa" stroke="#0f766e" stroke-width="1.6"/>
+            <text x="110" y="38" text-anchor="middle" font-size="13.5" font-weight="700" fill="#0f172a">Tailscale Client</text>
+            <text x="110" y="58" text-anchor="middle" font-size="11" fill="#334155" class="svg-mono">GET /key?v=152</text>
+            <text x="110" y="76" text-anchor="middle" font-size="11" fill="#0f766e" class="svg-mono">POST /ts2021 (Upgrade)</text>
+            <text x="110" y="94" text-anchor="middle" font-size="11" fill="#6b21a8" class="svg-mono">H2 /machine/{register,map}</text>
+            <text x="110" y="114" text-anchor="middle" font-size="10.5" fill="#475569">Windows / Linux / macOS</text>
+
+            <rect x="8" y="150" width="204" height="118" rx="6" fill="#f8fafc" stroke="#64748b" stroke-width="1.5"/>
+            <text x="110" y="174" text-anchor="middle" font-size="13.5" font-weight="700" fill="#0f172a">Browser / Admin CLI</text>
+            <text x="110" y="196" text-anchor="middle" font-size="11" fill="#0f766e" class="svg-mono">GET/POST /register/{id}</text>
+            <text x="110" y="216" text-anchor="middle" font-size="11" fill="#475569" class="svg-mono">/api/v1/{user,node,routes}</text>
+            <text x="110" y="236" text-anchor="middle" font-size="11" fill="#475569" class="svg-mono">/api/v1/{policy,derp}/reload</text>
+            <text x="110" y="254" text-anchor="middle" font-size="10.5" fill="#64748b">管理操作・Web ログイン承認</text>
+
+            <line x1="212" y1="73" x2="254" y2="73" stroke="#0f766e" stroke-width="1.8"/>
+            <polygon points="254,73 246,68 246,78" fill="#0f766e"/>
+            <line x1="212" y1="209" x2="254" y2="209" stroke="#475569" stroke-width="1.6"/>
+            <polygon points="254,209 246,204 246,214" fill="#475569"/>
+
+            <rect x="254" y="14" width="164" height="254" rx="6" fill="#eff6ff" stroke="#1d4ed8" stroke-width="1.6"/>
+            <text x="336" y="39" text-anchor="middle" font-size="14" font-weight="700" fill="#1e3a8a">Caddy Server</text>
+            <text x="336" y="58" text-anchor="middle" font-size="11" fill="#1d4ed8" class="svg-mono">HTTPS :443 / :80</text>
+            <rect x="266" y="72" width="140" height="44" rx="4" fill="#ffffff" stroke="#93c5fd"/>
+            <text x="336" y="91" text-anchor="middle" font-size="11" font-weight="700" fill="#0f172a">自動 TLS 終端</text>
+            <text x="336" y="107" text-anchor="middle" font-size="10.5" fill="#475569">Let's Encrypt / internal</text>
+
+            <rect x="266" y="126" width="140" height="54" rx="4" fill="#ffffff" stroke="#93c5fd"/>
+            <text x="336" y="146" text-anchor="middle" font-size="11" font-weight="700" fill="#0f172a">TS2021 Upgrade 透過</text>
+            <text x="336" y="163" text-anchor="middle" font-size="10" fill="#1d4ed8" class="svg-mono">flush_interval -1</text>
+            <text x="336" y="175" text-anchor="middle" font-size="10" fill="#475569">X-Forwarded-For 付与</text>
+
+            <rect x="266" y="190" width="140" height="64" rx="4" fill="#fffbeb" stroke="#f59e0b"/>
+            <text x="336" y="210" text-anchor="middle" font-size="11" font-weight="700" fill="#92400e">管理 API 保護</text>
+            <text x="336" y="227" text-anchor="middle" font-size="10" fill="#78350f" class="svg-mono">/api/v1/*</text>
+            <text x="336" y="243" text-anchor="middle" font-size="10" fill="#78350f">private_ranges 限定</text>
+
+            <line x1="418" y1="141" x2="460" y2="141" stroke="#1d4ed8" stroke-width="1.8"/>
+            <polygon points="460,141 452,136 452,146" fill="#1d4ed8"/>
+            <text x="439" y="129" text-anchor="middle" font-size="9.5" fill="#1e3a8a" class="svg-mono">:8080</text>
+
+            <rect x="460" y="14" width="286" height="254" rx="6" fill="#ffffff" stroke="#0f172a" stroke-width="1.6"/>
+            <text x="603" y="37" text-anchor="middle" font-size="14" font-weight="700" fill="#0f172a">headscale-rs (Axum + Hyper H2)</text>
+
+            <rect x="472" y="48" width="262" height="44" rx="4" fill="#f0fdfa" stroke="#0f766e"/>
+            <text x="603" y="66" text-anchor="middle" font-size="11.5" font-weight="700" fill="#0f766e">TS2021 Noise_IK + HTTP/2 Engine</text>
+            <text x="603" y="83" text-anchor="middle" font-size="10.5" fill="#334155" class="svg-mono">src/noise.rs · src/ts2021.rs</text>
+
+            <rect x="472" y="100" width="126" height="46" rx="4" fill="#f1f5f9" stroke="#cbd5e1"/>
+            <text x="535" y="119" text-anchor="middle" font-size="11.5" font-weight="700" fill="#0f172a">ACL Engine</text>
+            <text x="535" y="136" text-anchor="middle" font-size="10.5" fill="#475569" class="svg-mono">src/acl.rs</text>
+
+            <rect x="608" y="100" width="126" height="46" rx="4" fill="#f1f5f9" stroke="#cbd5e1"/>
+            <text x="671" y="119" text-anchor="middle" font-size="11.5" font-weight="700" fill="#0f172a">DERP Manager</text>
+            <text x="671" y="136" text-anchor="middle" font-size="10.5" fill="#475569" class="svg-mono">src/derp.rs</text>
+
+            <rect x="472" y="154" width="126" height="46" rx="4" fill="#f8fafc" stroke="#cbd5e1"/>
+            <text x="535" y="173" text-anchor="middle" font-size="11.5" font-weight="700" fill="#0f172a">Web Auth Store</text>
+            <text x="535" y="190" text-anchor="middle" font-size="10.5" fill="#475569" class="svg-mono">src/auth.rs</text>
+
+            <rect x="608" y="154" width="126" height="46" rx="4" fill="#f8fafc" stroke="#cbd5e1"/>
+            <text x="671" y="173" text-anchor="middle" font-size="11.5" font-weight="700" fill="#0f172a">Log &amp; Panic Hook</text>
+            <text x="671" y="190" text-anchor="middle" font-size="10.5" fill="#475569" class="svg-mono">XFF + Backtrace</text>
+
+            <rect x="472" y="208" width="262" height="46" rx="4" fill="#fffbeb" stroke="#f59e0b"/>
+            <text x="603" y="227" text-anchor="middle" font-size="11.5" font-weight="700" fill="#92400e">Broadcast Bus (broadcast::channel)</text>
+            <text x="603" y="244" text-anchor="middle" font-size="10.5" fill="#78350f">ノード/ルート/ACL/DERP 変更時に即時再配信</text>
+
+            <line x1="746" y1="74" x2="780" y2="74" stroke="#475569" stroke-width="1.5"/>
+            <polygon points="780,74 772,69 772,79" fill="#475569"/>
+            <line x1="746" y1="200" x2="780" y2="200" stroke="#475569" stroke-width="1.5"/>
+            <polygon points="780,200 772,195 772,205" fill="#475569"/>
+
+            <rect x="780" y="14" width="192" height="118" rx="6" fill="#ffffff" stroke="#334155" stroke-width="1.5"/>
+            <text x="876" y="40" text-anchor="middle" font-size="13.5" font-weight="700" fill="#0f172a">SQLite (sqlx)</text>
+            <text x="876" y="62" text-anchor="middle" font-size="11" fill="#475569" class="svg-mono">users / pre_auth_keys</text>
+            <text x="876" y="82" text-anchor="middle" font-size="11" fill="#475569" class="svg-mono">nodes / routes</text>
+            <text x="876" y="106" text-anchor="middle" font-size="10.5" fill="#64748b">100.64.0.0/10 + IPv6</text>
+
+            <rect x="780" y="146" width="192" height="122" rx="6" fill="#ffffff" stroke="#334155" stroke-width="1.5"/>
+            <text x="876" y="172" text-anchor="middle" font-size="13.5" font-weight="700" fill="#0f172a">設定・鍵・ポリシー</text>
+            <text x="876" y="194" text-anchor="middle" font-size="11" fill="#475569" class="svg-mono">config.yaml</text>
+            <text x="876" y="214" text-anchor="middle" font-size="11" fill="#475569" class="svg-mono">noise_private.key</text>
+            <text x="876" y="234" text-anchor="middle" font-size="11" fill="#475569" class="svg-mono">acl.json (HuJSON)</text>
+            <text x="876" y="254" text-anchor="middle" font-size="11" fill="#475569" class="svg-mono">DERPMap (URL/Local)</text>
+          </svg>
+          <div class="diagram-caption">図 1-1: Tailscale Client・Caddy・headscale-rs 論理コンポーネント構成</div>
+        </div>
+      </section>
+
+      <section>
+        <h2>図 1-2: インフラ物理・ネットワーク構成図（制御プレーン・DERP・Exit Node）</h2>
+        <div class="diagram-box">
+          <svg viewBox="0 0 980 278" width="980" height="278" role="img" aria-label="図 1-2: インフラ物理・ネットワーク構成図">
+            <rect x="8" y="16" width="234" height="244" rx="6" fill="#f8fafc" stroke="#64748b" stroke-width="1.5"/>
+            <text x="125" y="38" text-anchor="middle" font-size="13" font-weight="700" fill="#0f172a">クライアント環境（社内 / 自宅）</text>
+
+            <rect x="22" y="52" width="206" height="72" rx="5" fill="#f0fdfa" stroke="#0f766e"/>
+            <text x="125" y="74" text-anchor="middle" font-size="12" font-weight="700" fill="#0f172a">Tailscale Client (PC)</text>
+            <text x="125" y="93" text-anchor="middle" font-size="10.5" fill="#0f766e" class="svg-mono">100.64.0.2 / fd7a::1</text>
+            <text x="125" y="111" text-anchor="middle" font-size="10" fill="#475569">WireGuard (UDP 41641)</text>
+
+            <rect x="22" y="142" width="206" height="104" rx="5" fill="#fffbeb" stroke="#f59e0b"/>
+            <text x="125" y="163" text-anchor="middle" font-size="11.5" font-weight="700" fill="#92400e">社内 HTTP プロキシ環境</text>
+            <text x="125" y="182" text-anchor="middle" font-size="10.5" fill="#78350f">UDP 遮断時でも HTTP CONNECT</text>
+            <text x="125" y="198" text-anchor="middle" font-size="10.5" fill="#78350f">で TCP 443 へトンネル可能</text>
+            <text x="125" y="216" text-anchor="middle" font-size="10" fill="#92400e" class="svg-mono">※SSL 復号バイパス推奨</text>
+            <text x="125" y="234" text-anchor="middle" font-size="10" fill="#78350f">HTTPS_PROXY 自動認識</text>
+
+            <rect x="302" y="16" width="352" height="148" rx="6" fill="#eff6ff" stroke="#1d4ed8" stroke-width="1.6"/>
+            <text x="478" y="38" text-anchor="middle" font-size="13" font-weight="700" fill="#1e3a8a">Control Plane Host (Linux VM / WSL2 / Docker)</text>
+
+            <rect x="316" y="50" width="132" height="98" rx="5" fill="#ffffff" stroke="#2563eb"/>
+            <text x="382" y="72" text-anchor="middle" font-size="12" font-weight="700" fill="#1e3a8a">Caddy</text>
+            <text x="382" y="90" text-anchor="middle" font-size="10.5" fill="#1d4ed8" class="svg-mono">TCP 80 / 443</text>
+            <text x="382" y="108" text-anchor="middle" font-size="10" fill="#475569">自動 TLS 証明書</text>
+            <text x="382" y="124" text-anchor="middle" font-size="10" fill="#475569">Reverse Proxy</text>
+            <text x="382" y="139" text-anchor="middle" font-size="9.5" fill="#64748b">公開口は 80/443 のみ</text>
+
+            <line x1="448" y1="99" x2="486" y2="99" stroke="#1d4ed8" stroke-width="1.6"/>
+            <polygon points="486,99 478,94 478,104" fill="#1d4ed8"/>
+            <text x="467" y="90" text-anchor="middle" font-size="9.5" fill="#1e3a8a" class="svg-mono">lo</text>
+
+            <rect x="486" y="50" width="154" height="98" rx="5" fill="#ffffff" stroke="#0f172a"/>
+            <text x="563" y="72" text-anchor="middle" font-size="12" font-weight="700" fill="#0f172a">headscale-rs</text>
+            <text x="563" y="90" text-anchor="middle" font-size="10.5" fill="#0f766e" class="svg-mono">127.0.0.1:8080</text>
+            <text x="563" y="108" text-anchor="middle" font-size="10" fill="#475569">SQLite (headscale.db)</text>
+            <text x="563" y="124" text-anchor="middle" font-size="10" fill="#475569">制御プレーン専用</text>
+            <text x="563" y="139" text-anchor="middle" font-size="9.5" fill="#64748b">データパケット非通過</text>
+
+            <rect x="302" y="180" width="352" height="80" rx="6" fill="#f0fdfa" stroke="#0f766e" stroke-width="1.5"/>
+            <text x="478" y="202" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0f766e">DERP リレー群（公式 DERP / カスタム derper）</text>
+            <text x="478" y="223" text-anchor="middle" font-size="11" fill="#0f172a" class="svg-mono">DERP 中継: TCP 443 (Upgrade: derp) · STUN: UDP 3478</text>
+            <text x="478" y="244" text-anchor="middle" font-size="10.5" fill="#475569">P2P 直通不可時の暗号化 WireGuard フォールバック中継</text>
+
+            <rect x="716" y="16" width="256" height="122" rx="6" fill="#f0fdf4" stroke="#15803d" stroke-width="1.6"/>
+            <text x="844" y="38" text-anchor="middle" font-size="13" font-weight="700" fill="#166534">Exit Node / Peer (VPS 等)</text>
+            <text x="844" y="58" text-anchor="middle" font-size="11" fill="#15803d" class="svg-mono">100.64.0.3 / --advertise-exit-node</text>
+            <text x="844" y="78" text-anchor="middle" font-size="10.5" fill="#334155">承認済ルート: 0.0.0.0/0, ::/0</text>
+            <text x="844" y="96" text-anchor="middle" font-size="10.5" fill="#334155">サブネット例: 192.168.0.0/24</text>
+            <text x="844" y="118" text-anchor="middle" font-size="10" fill="#166534">データ通信の出口・NAT 転送を担当</text>
+
+            <rect x="716" y="162" width="256" height="98" rx="6" fill="#f8fafc" stroke="#334155" stroke-width="1.5"/>
+            <text x="844" y="192" text-anchor="middle" font-size="13.5" font-weight="700" fill="#0f172a">Internet / 社内サブネット</text>
+            <text x="844" y="216" text-anchor="middle" font-size="10.5" fill="#475569">Exit Node 経由のインターネット通信</text>
+            <text x="844" y="236" text-anchor="middle" font-size="10.5" fill="#475569">または Subnet Router 経由 LAN 到達</text>
+
+            <line x1="242" y1="84" x2="302" y2="84" stroke="#1d4ed8" stroke-width="1.6"/>
+            <polygon points="302,84 294,79 294,89" fill="#1d4ed8"/>
+            <text x="272" y="74" text-anchor="middle" font-size="9.5" fill="#1d4ed8" class="svg-mono">TCP 443</text>
+
+            <line x1="242" y1="220" x2="302" y2="220" stroke="#0f766e" stroke-width="1.6"/>
+            <polygon points="302,220 294,215 294,225" fill="#0f766e"/>
+            <text x="272" y="210" text-anchor="middle" font-size="9.5" fill="#0f766e" class="svg-mono">DERP/WG</text>
+
+            <line x1="654" y1="220" x2="716" y2="90" stroke="#0f766e" stroke-width="1.6"/>
+            <polygon points="716,90 708,94 714,100" fill="#0f766e"/>
+
+            <line x1="716" y1="62" x2="654" y2="62" stroke="#1d4ed8" stroke-width="1.3" stroke-dasharray="4 3"/>
+            <polygon points="654,62 662,57 662,67" fill="#1d4ed8"/>
+            <text x="685" y="54" text-anchor="middle" font-size="9" fill="#1d4ed8">制御</text>
+
+            <line x1="844" y1="138" x2="844" y2="162" stroke="#15803d" stroke-width="1.8"/>
+            <polygon points="844,162 839,154 849,154" fill="#15803d"/>
+          </svg>
+          <div class="diagram-caption">図 1-2: インフラ物理・ネットワーク構成（制御プレーンとデータプレーン／Exit Node の分離）</div>
+        </div>
+      </section>
+
+      <section>
+        <h2>モジュール構成一覧</h2>
+        <table>
+          <thead>
+            <tr><th>ファイル</th><th>責務</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><code>src/main.rs</code></td><td>CLI（<code>serve</code>, <code>users</code>, <code>nodes</code>, <code>preauthkeys</code>, <code>routes</code>）、グローバルパニックフック（<code>install_panic_hook</code>）、E2E テスト</td></tr>
+            <tr><td><code>src/config.rs</code></td><td><code>config.yaml</code> 読み込み（<code>server_url</code>, <code>listen_addr</code>, <code>db_path</code>, <code>noise_private_key_path</code>, <code>acl_policy_path</code>, <code>ip_prefixes</code>, <code>dns</code>, <code>derp</code>）</td></tr>
+            <tr><td><code>src/db.rs</code></td><td>SQLite 接続・マイグレーション（<code>users</code>, <code>pre_auth_keys</code>, <code>nodes</code>, <code>routes</code>）、PreAuthKey 検証/消費、IP 採番、ルート承認</td></tr>
+            <tr><td><code>src/crypto.rs</code></td><td>X25519 Noise 鍵ペア生成・永続化・Diffie-Hellman</td></tr>
+            <tr><td><code>src/noise.rs</code></td><td>TS2021 <code>Noise_IK_25519_ChaChaPoly_BLAKE2s</code> ハンドシェイクと <code>AsyncRead</code>/<code>AsyncWrite</code> 暗号化ストリーム</td></tr>
+            <tr><td><code>src/auth.rs</code></td><td>Web ログイン保留認証ストア <code>PendingAuthStore</code>（TTL 10 分、<code>watch</code> チャネルによる <code>Followup</code> 即時起床）</td></tr>
+            <tr><td><code>src/ts2021.rs</code></td><td><code>POST /ts2021</code> Upgrade → HTTP/2 サーバー、<code>/machine/register</code>、<code>/machine/map</code>（4B LE＋zstd＋50s KeepAlive＋ルート配布）</td></tr>
+            <tr><td><code>src/derp.rs</code></td><td>リモート URL＋ローカル YAML/JSON DERPMap マージ・バックグラウンド定期更新・ブロードキャスト</td></tr>
+            <tr><td><code>src/acl.rs</code></td><td>UTF-8 安全 HuJSON パーサー、<code>groups</code> / <code>hosts</code> / <code>autogroup:internet</code> 展開、<code>FilterRule</code>・可視ピアフィルタリング</td></tr>
+            <tr><td><code>src/api.rs</code></td><td>外部 HTTP ルーター、<code>X-Forwarded-For</code> 対応全リクエスト前後ログミドルウェア、Web 承認画面、管理 REST API</td></tr>
+            <tr><td><code>Caddyfile.example</code> / <code>Dockerfile</code> / <code>docker-compose.yml</code></td><td>Caddy 自動 HTTPS リバースプロキシ設定・コンテナ一括起動定義</td></tr>
+          </tbody>
+        </table>
+      </section>
+    </div>
+
+    <!-- =================================================================== -->
+    <!-- TAB 2: 処理フロー（TS2021 シーケンス & ステップログ / パニックフック） -->
+    <!-- =================================================================== -->
+    <div id="tab-flow" class="tab-panel" role="tabpanel">
+      <section>
+        <h2>図 2-1: TS2021 接続・認証・Web ログイン・MapResponse 配信シーケンス</h2>
+        <div class="diagram-box">
+          <svg viewBox="0 0 980 358" width="980" height="358" role="img" aria-label="図 2-1: TS2021 接続・認証・MapResponse 処理フロー">
+            <rect x="18" y="10" width="170" height="34" rx="5" fill="#f0fdfa" stroke="#0f766e" stroke-width="1.5"/>
+            <text x="103" y="32" text-anchor="middle" font-size="13" font-weight="700" fill="#0f172a">Tailscale Client</text>
+            <line x1="103" y1="44" x2="103" y2="346" stroke="#94a3b8" stroke-dasharray="4 4"/>
+
+            <rect x="266" y="10" width="160" height="34" rx="5" fill="#eff6ff" stroke="#1d4ed8" stroke-width="1.5"/>
+            <text x="346" y="32" text-anchor="middle" font-size="13" font-weight="700" fill="#1e3a8a">Caddy (:443)</text>
+            <line x1="346" y1="44" x2="346" y2="346" stroke="#94a3b8" stroke-dasharray="4 4"/>
+
+            <rect x="510" y="10" width="190" height="34" rx="5" fill="#ffffff" stroke="#0f172a" stroke-width="1.5"/>
+            <text x="605" y="32" text-anchor="middle" font-size="13" font-weight="700" fill="#0f172a">headscale-rs (:8080)</text>
+            <line x1="605" y1="44" x2="605" y2="346" stroke="#94a3b8" stroke-dasharray="4 4"/>
+
+            <rect x="786" y="10" width="176" height="34" rx="5" fill="#fffbeb" stroke="#f59e0b" stroke-width="1.5"/>
+            <text x="874" y="32" text-anchor="middle" font-size="13" font-weight="700" fill="#92400e">Browser / SQLite</text>
+            <line x1="874" y1="44" x2="874" y2="346" stroke="#94a3b8" stroke-dasharray="4 4"/>
+
+            <line x1="103" y1="70" x2="598" y2="70" stroke="#0f766e" stroke-width="1.6"/>
+            <polygon points="598,70 590,65 590,75" fill="#0f766e"/>
+            <text x="350" y="64" text-anchor="middle" font-size="11.5" font-weight="600" fill="#0f172a" class="svg-mono">[STEP 1/5] GET /key?v=152 (TLS 経由で Caddy が中継)</text>
+
+            <line x1="605" y1="92" x2="110" y2="92" stroke="#475569" stroke-width="1.4" stroke-dasharray="5 3"/>
+            <polygon points="110,92 118,87 118,97" fill="#475569"/>
+            <text x="350" y="87" text-anchor="middle" font-size="11" fill="#475569" class="svg-mono">200 OK {"publicKey": "mkey:..."}</text>
+
+            <line x1="103" y1="124" x2="598" y2="124" stroke="#1d4ed8" stroke-width="1.8"/>
+            <polygon points="598,124 590,119 590,129" fill="#1d4ed8"/>
+            <text x="350" y="118" text-anchor="middle" font-size="11.5" font-weight="600" fill="#1e3a8a" class="svg-mono">[STEP 2/5] POST /ts2021 (Upgrade: tailscale-control-protocol + X-Tailscale-Handshake)</text>
+
+            <line x1="605" y1="148" x2="110" y2="148" stroke="#1d4ed8" stroke-width="1.5" stroke-dasharray="5 3"/>
+            <polygon points="110,148 118,143 118,153" fill="#1d4ed8"/>
+            <text x="350" y="142" text-anchor="middle" font-size="11" fill="#1e3a8a" class="svg-mono">[STEP 3/5 → 4/5] 101 Switching Protocols + Noise_IK 51B 応答 → 暗号化 HTTP/2 (h2c) 確立</text>
+
+            <rect x="86" y="166" width="806" height="92" rx="5" fill="#fffbeb" fill-opacity="0.55" stroke="#f59e0b" stroke-dasharray="4 3"/>
+            <text x="98" y="182" font-size="11" font-weight="700" fill="#92400e">[STEP 5/5] 認証フェーズ（PreAuthKey は即時承認 / Web ログインは AuthURL + Followup）</text>
+
+            <line x1="103" y1="198" x2="598" y2="198" stroke="#6b21a8" stroke-width="1.6"/>
+            <polygon points="598,198 590,193 590,203" fill="#6b21a8"/>
+            <text x="350" y="193" text-anchor="middle" font-size="11" fill="#6b21a8" class="svg-mono">H2 POST /machine/register (AuthKey または AuthKey なし → Followup 待機)</text>
+
+            <line x1="874" y1="222" x2="612" y2="222" stroke="#b45309" stroke-width="1.6"/>
+            <polygon points="612,222 620,217 620,227" fill="#b45309"/>
+            <text x="742" y="216" text-anchor="middle" font-size="11" fill="#92400e" class="svg-mono">Web 承認: POST /register/{auth_id}</text>
+
+            <line x1="605" y1="244" x2="110" y2="244" stroke="#166534" stroke-width="1.6" stroke-dasharray="5 3"/>
+            <polygon points="110,244 118,239 118,249" fill="#166534"/>
+            <text x="350" y="239" text-anchor="middle" font-size="11" fill="#166534" class="svg-mono">200 OK {"MachineAuthorized": true, "User": ..., "Login": ...}（DB 登録済）</text>
+
+            <line x1="103" y1="286" x2="598" y2="286" stroke="#0f766e" stroke-width="1.8"/>
+            <polygon points="598,286 590,281 590,291" fill="#0f766e"/>
+            <text x="350" y="280" text-anchor="middle" font-size="11.5" font-weight="600" fill="#0f766e" class="svg-mono">[MAP] H2 POST /machine/map (Stream: true, Compress: "zstd", Endpoints, RoutableIPs)</text>
+
+            <line x1="605" y1="312" x2="110" y2="312" stroke="#0f766e" stroke-width="1.6" stroke-dasharray="5 3"/>
+            <polygon points="110,312 118,307 118,317" fill="#0f766e"/>
+            <text x="350" y="306" text-anchor="middle" font-size="11" fill="#0f766e" class="svg-mono">[4B LE 長さ][zstd(MapResponse: Node/Peers/AllowedIPs/DERPMap/DNSConfig/PacketFilter)]</text>
+
+            <line x1="605" y1="336" x2="110" y2="336" stroke="#64748b" stroke-width="1.3" stroke-dasharray="3 3"/>
+            <polygon points="110,336 118,331 118,341" fill="#64748b"/>
+            <text x="350" y="331" text-anchor="middle" font-size="10.5" fill="#475569">50 秒ごと KeepAlive ＋ ルート承認/ACL リロード/ピア変更時に Broadcast 即時プッシュ</text>
+          </svg>
+          <div class="diagram-caption">図 2-1: Tailscale Client 〜 Caddy 〜 headscale-rs 処理シーケンス</div>
+        </div>
+      </section>
+
+      <section>
+        <h2>ロギング・例外処理（パニックフック）設計</h2>
+        <div class="grid">
+          <div class="card">
+            <h3>全リクエスト前後ログ（<code>src/api.rs</code>）</h3>
+            <p>外部 HTTP ルーター（<code>layer="http"</code>）と Noise 暗号化後の HTTP/2 ルーター（<code>layer="ts2021-h2"</code>）の両方に共通ミドルウェア <code>log_request</code> を適用しています。</p>
+            <pre>INFO layer="http" client_ip="203.0.113.10" method=POST uri=/ts2021 --&gt; request started
+INFO [STEP 2/5] POST /ts2021 -&gt; sending HTTP/1.1 101 Switching Protocols
+INFO layer="http" client_ip="203.0.113.10" method=POST uri=/ts2021 status=101 elapsed_ms=0 &lt;-- request finished
+INFO [STEP 3/5] Noise_IK handshake completed
+INFO [STEP 4/5] HTTP/2 (h2c) control channel established over Noise
+INFO layer="ts2021-h2" client_ip="-" method=POST uri=/machine/register --&gt; request started</pre>
+          </div>
+          <div class="card">
+            <h3>グローバルパニックフック（<code>src/main.rs</code>）</h3>
+            <p><code>install_panic_hook()</code> により、メインスレッドだけでなく Tokio のスポーンタスク（各クライアントの Noise/HTTP2 セッション等）で発生した予期せぬパニックも <code>location</code>・<code>panic</code>・<code>Backtrace::force_capture()</code> 付きで <code>tracing::error!</code> へ記録します。</p>
+            <ul>
+              <li>HTTP レスポンスビルダーの <code>.expect()</code> を排除し、失敗時は安全に <code>500 Internal Server Error</code> を返却。</li>
+              <li>Web ログイン承認時は <strong>SQLite 永続化完了後に <code>Followup</code> を起床</strong> し、直後の <code>/machine/map</code> とのレースを防止。</li>
+            </ul>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <!-- =================================================================== -->
+    <!-- TAB 3: Client -> Headscale 制御プロトコル API 一覧                     -->
+    <!-- =================================================================== -->
+    <div id="tab-client-api" class="tab-panel" role="tabpanel">
+      <section>
+        <h2>Tailscale Client → headscale-rs 制御プロトコル API 一覧</h2>
+        <p>実機の <code>tailscale</code> クライアント（<code>tailscaled</code>）が <code>--login-server</code> に対して自動的に呼び出すエンドポイント一覧です。<code>/key</code> と <code>/ts2021</code> は外側 HTTP/HTTPS で通信し、Upgrade 後の <code>/machine/*</code> は <strong>Noise_IK 暗号化ストリーム上の HTTP/2（h2c）</strong> で多重化されます。</p>
+        <table>
+          <thead>
+            <tr>
+              <th>通信層</th>
+              <th>Method / Path</th>
+              <th>主要ヘッダ / リクエスト仕様</th>
+              <th>レスポンス仕様 / 役割</th>
+              <th>実装状態</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><span class="pill pill-get">HTTPS / HTTP</span></td>
+              <td><code>GET /key?v=&lt;capver&gt;</code></td>
+              <td>クエリ <code>v</code> にクライアントの CapabilityVersion（例: <code>152</code>）</td>
+              <td>JSON <code>{"publicKey":"mkey:..."}</code> を返却。クライアントはこの公開鍵で TS2021 Noise_IK ハンドシェイクを実行。</td>
+              <td>実装済</td>
+            </tr>
+            <tr>
+              <td><span class="pill pill-post">HTTP/1.1 Upgrade</span></td>
+              <td><code>POST /ts2021</code></td>
+              <td><code>Connection: Upgrade</code><br><code>Upgrade: tailscale-control-protocol</code><br><code>X-Tailscale-Handshake: &lt;base64(101B)&gt;</code></td>
+              <td><code>101 Switching Protocols</code> 返却後、TCP 接続をハイジャックし 51B の Noise_IK 応答を返送。以降、暗号化フレーム（<code>[0x04][2B BE len][AEAD]</code>）上で HTTP/2（h2c）を開始。</td>
+              <td>実装済</td>
+            </tr>
+            <tr>
+              <td><span class="pill pill-noise">Noise + HTTP/2</span></td>
+              <td><code>POST /machine/register</code></td>
+              <td>JSON（<code>Content-Type</code> 省略可）:<br><code>NodeKey</code>, <code>Auth.AuthKey</code>, <code>Followup</code>, <code>Hostinfo</code>（<code>Hostname</code>, <code>RoutableIPs</code>）</td>
+              <td>
+                <strong>PreAuthKey あり:</strong> キー検証後 <code>{"MachineAuthorized":true,"User":...,"Login":...}</code> を即時返却。<br>
+                <strong>AuthKey なし（初回）:</strong> <code>{"MachineAuthorized":false,"AuthURL":"{server_url}/register/{id}"}</code> を返却。<br>
+                <strong>Followup 付き:</strong> ブラウザ承認完了まで最大 10 分ロングポール待機し、承認と同時に <code>MachineAuthorized: true</code> を返却。
+              </td>
+              <td>実装済</td>
+            </tr>
+            <tr>
+              <td><span class="pill pill-noise">Noise + HTTP/2</span></td>
+              <td><code>POST /machine/map</code></td>
+              <td>JSON（<code>Content-Type</code> 省略可）:<br><code>Compress</code>（<code>"zstd"</code>）, <code>NodeKey</code>, <code>DiscoKey</code>, <code>Endpoints</code>, <code>Stream</code>, <code>OmitPeers</code>, <code>Hostinfo.RoutableIPs</code></td>
+              <td>
+                <strong>Lite 更新（<code>!Stream &amp;&amp; OmitPeers</code>）:</strong> エンドポイント・ルート更新後に空の <code>200 OK</code>。<br>
+                <strong>Stream / Full:</strong> <code>[4B LE 長さ][zstd(MapResponse JSON)]</code> を返送。<code>Node</code>, <code>Peers</code>, <code>AllowedIPs</code>, <code>PrimaryRoutes</code>, <code>DERPMap</code>, <code>DNSConfig</code>, <code>PacketFilter</code>, <code>UserProfiles</code> を配信し、<code>Stream: true</code> では 50 秒ごと <code>KeepAlive</code> ＋ 変更時即時プッシュ。
+              </td>
+              <td>実装済</td>
+            </tr>
+            <tr>
+              <td><span class="pill pill-noise">Noise + HTTP/2</span></td>
+              <td><code>GET /machine/whoami</code></td>
+              <td>Noise セッション確認用デバッグ呼び出し</td>
+              <td>接続中セッションの <code>machine_key</code> と <code>protocol_version</code> を JSON 返却。</td>
+              <td>実装済</td>
+            </tr>
+            <tr>
+              <td><span class="pill pill-get">Browser HTTPS</span></td>
+              <td><code>GET /register/{auth_id}</code><br><code>POST /register/{auth_id}</code></td>
+              <td><code>AuthURL</code> 遷移先。POST は <code>application/x-www-form-urlencoded</code>（<code>user=&lt;name&gt;</code>）</td>
+              <td>端末情報確認＆ユーザー選択 HTML 画面を表示。承認 POST で SQLite 登録・ルート同期完了後に <code>Followup</code> を起床。</td>
+              <td>実装済</td>
+            </tr>
+            <tr>
+              <td><span class="pill pill-opt">Noise + HTTP/2</span></td>
+              <td><code>POST /machine/update-health</code><br><code>POST /machine/audit-log</code><br><code>POST /machine/feature/query</code><br><code>POST /machine/set-dns</code> 等</td>
+              <td>Tailscale クライアントの拡張テレメトリ・任意機能呼び出し</td>
+              <td>Headscale 標準仕様と同様に <code>501 Not Implemented</code> を安全に返却（クライアントは正常継続）。</td>
+              <td>501 応答</td>
+            </tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section>
+        <h2>制御プロトコル JSON ペイロード実例</h2>
+        <div class="grid">
+          <div class="card">
+            <h3><code>POST /machine/register</code>（Web ログイン応答）</h3>
+            <pre>{
+  "User": { "ID": 0, "DisplayName": "" },
+  "Login": { "ID": 0, "Provider": "", "LoginName": "", "DisplayName": "" },
+  "NodeKeyExpired": false,
+  "MachineAuthorized": false,
+  "AuthURL": "https://hs.example.com/register/9f8a7b6c..."
+}</pre>
+          </div>
+          <div class="card">
+            <h3><code>POST /machine/map</code>（MapResponse フレーム構造）</h3>
+            <pre>Wire Format: [u32 little-endian payload_len][zstd_compressed(JSON)]
+
+JSON Body (抜粋):
+{
+  "Node": {
+    "ID": 1, "Name": "pc.btc.ts.net.",
+    "Addresses": ["100.64.0.2/32", "fd7a:115c:a1e0::1/128"],
+    "AllowedIPs": ["100.64.0.2/32", "fd7a:115c:a1e0::1/128", "0.0.0.0/0", "::/0"],
+    "PrimaryRoutes": ["192.168.0.0/24"],
+    "Hostinfo": { "Hostname": "pc", "RoutableIPs": ["0.0.0.0/0", "::/0", "192.168.0.0/24"] }
+  },
+  "Peers": [ ... ],
+  "DERPMap": { "Regions": { ... } },
+  "DNSConfig": { "Domains": ["btc.ts.net"], "Proxied": true },
+  "PacketFilter": [ { "SrcIPs": ["*"], "DstPorts": [...] } ]
+}</pre>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <!-- =================================================================== -->
+    <!-- TAB 4: 管理 REST API & CLI リファレンス                               -->
+    <!-- =================================================================== -->
+    <div id="tab-admin-api" class="tab-panel" role="tabpanel">
+      <section>
+        <h2>1. 管理者向け REST API 一覧（<code>/health</code>, <code>/api/v1/*</code>）</h2>
+        <table>
+          <thead>
+            <tr><th>Method</th><th>Path</th><th>用途</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><span class="pill pill-get">GET</span></td><td><code>/health</code></td><td>稼働確認（<code>status</code>, <code>server_url</code>, <code>base_domain</code>）</td></tr>
+            <tr><td><span class="pill pill-get">GET</span> / <span class="pill pill-post">POST</span></td><td><code>/api/v1/user</code></td><td>ユーザー一覧取得・新規作成（<code>{"name":"alice"}</code>）</td></tr>
+            <tr><td><span class="pill pill-get">GET</span> / <span class="pill pill-post">POST</span></td><td><code>/api/v1/node</code></td><td>登録済みノード一覧取得・手動登録</td></tr>
+            <tr><td><span class="pill pill-get">GET</span></td><td><code>/api/v1/routes</code></td><td>全ノードの広告済みルート一覧（Exit Node / サブネット・承認状態）</td></tr>
+            <tr><td><span class="pill pill-post">POST</span></td><td><code>/api/v1/routes/{id}/enable</code> / <code>disable</code></td><td>指定ルート ID の承認・無効化（接続中クライアントへ即時反映）</td></tr>
+            <tr><td><span class="pill pill-post">POST</span></td><td><code>/api/v1/node/{id}/routes/enable</code></td><td>指定ノードの全広告ルートを一括承認（即時反映）</td></tr>
+            <tr><td><span class="pill pill-get">GET</span> / <span class="pill pill-post">POST</span></td><td><code>/api/v1/derp</code> / <code>/api/v1/derp/reload</code></td><td>マージ済み DERPMap 確認・即時再読み込み＆再配信</td></tr>
+            <tr><td><span class="pill pill-get">GET</span> / <span class="pill pill-post">POST</span></td><td><code>/api/v1/policy</code> / <code>/api/v1/policy/reload</code></td><td>ACL ポリシーサマリ確認・無停止ホットリロード＆再配信</td></tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section>
+        <h2>2. CLI サブコマンド一覧（<code>cargo run -- &lt;command&gt;</code>）</h2>
+        <p>※ <code>--</code> は「ここから後ろの引数を <code>cargo</code> ではなくビルド済み <code>headscale-rs</code> 本体へ渡す」区切り記号です。リリースバイナリを直接叩く場合は <code>./headscale-rs &lt;command&gt;</code> となります。</p>
+        <table>
+          <thead>
+            <tr><th>コマンド</th><th>機能</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><code>serve</code></td><td>コントロールプレーンサーバー起動（<code>config.yaml</code> の <code>listen_addr</code> で待機）</td></tr>
+            <tr><td><code>users create &lt;name&gt;</code> / <code>users list</code></td><td>SQLite（<code>headscale.db</code>）へのユーザー作成・一覧表示</td></tr>
+            <tr><td><code>nodes list</code></td><td>登録済みノード一覧（ID / Hostname / IPv4 / IPv6）表示</td></tr>
+            <tr><td><code>preauthkeys create --user &lt;name&gt; [--reusable] [--ephemeral]</code></td><td>事前認証キー（<code>hskey-auth-...</code>）発行</td></tr>
+            <tr><td><code>routes list</code> / <code>routes enable &lt;id&gt;</code> / <code>routes disable &lt;id&gt;</code> / <code>routes enable-node &lt;node_id&gt;</code></td><td>広告ルート一覧・個別/一括承認・無効化</td></tr>
+          </tbody>
+        </table>
+      </section>
+    </div>
+
+    <!-- =================================================================== -->
+    <!-- TAB 5: 環境構築・設定（config.yaml / ACL / DERP）                     -->
+    <!-- =================================================================== -->
+    <div id="tab-config" class="tab-panel" role="tabpanel">
+      <section>
+        <h2>1. ビルド &amp; 初期セットアップ</h2>
+        <div class="grid">
+          <div class="card">
+            <h3>ビルドとテスト</h3>
+            <pre>cd /mnt/d/rust/headscale-rs
+cargo build
+cargo test
+# 本番最適化バイナリ:
+cargo build --release</pre>
+          </div>
+          <div class="card">
+            <h3>設定ファイル作成 &amp; サーバー起動</h3>
+            <pre>cp config.yaml.example config.yaml
+cp acl.json.example acl.json
+# 任意: config.yaml で acl_policy_path: ./acl.json を有効化
+
+cargo run -- users create alice
+cargo run -- preauthkeys create --user alice --reusable
+cargo run -- serve</pre>
+          </div>
+        </div>
+      </section>
+
+      <section>
+        <h2>2. <code>config.yaml</code> 設定項目リファレンス</h2>
+        <table>
+          <thead>
+            <tr><th>キー</th><th>役割・デフォルト値</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><code>server_url</code></td><td>外部から到達可能な公開 URL（Web ログインの <code>AuthURL</code> 生成元。Caddy 連携時は <code>https://hs.example.com</code>）</td></tr>
+            <tr><td><code>listen_addr</code></td><td>待受アドレス（デフォルト <code>0.0.0.0:8080</code>。Caddy 同居時は <code>127.0.0.1:8080</code> / <code>:8085</code> 推奨）</td></tr>
+            <tr><td><code>db_path</code></td><td>SQLite ファイルパス（デフォルト <code>./headscale.db</code>。起動時に <code>users</code> / <code>pre_auth_keys</code> / <code>nodes</code> / <code>routes</code> 自動作成）</td></tr>
+            <tr><td><code>noise_private_key_path</code></td><td>サーバー X25519 秘密鍵（デフォルト <code>./noise_private.key</code>。未存在時に初回自動生成）</td></tr>
+            <tr><td><code>acl_policy_path</code></td><td>HuJSON/JSON ポリシーパス（未設定時はデフォルト全許可 <code>allow-all</code>）</td></tr>
+            <tr><td><code>ip_prefixes</code></td><td>ノード割当仮想 IP 帯域（IPv4 <code>100.64.0.0/10</code>・IPv6 <code>fd7a:115c:a1e0::/48</code>）</td></tr>
+            <tr><td><code>dns</code></td><td>MagicDNS の <code>base_domain</code>・<code>magic_dns</code>・<code>nameservers</code></td></tr>
+            <tr><td><code>derp.urls</code> / <code>derp.paths</code></td><td>リモート公式 DERPMap URL とローカルカスタム YAML/JSON のマージ設定（<code>auto_update_enabled</code> / <code>update_frequency_secs</code> で定期更新）</td></tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section>
+        <h2>3. HuJSON ACL ポリシー &amp; DERP ホットリロード</h2>
+        <div class="grid">
+          <div class="card">
+            <h3><code>acl.json.example</code>（コメント・末尾カンマ対応）</h3>
+            <pre>{
+  "groups": {
+    "group:admin": ["alice"],
+    "group:dev": ["alice", "bob"]
+  },
+  "hosts": {
+    "dns-server": "100.64.0.2"
+  },
+  "acls": [
+    { "action": "accept", "src": ["group:admin"], "dst": ["*:*"] },
+    { "action": "accept", "proto": "tcp", "src": ["group:dev"], "dst": ["group:dev:22,80,443"] }
+  ]
+}</pre>
+          </div>
+          <div class="card">
+            <h3>無停止ホットリロードコマンド</h3>
+            <pre># ACL ポリシーを無停止リロードし全接続ノードへ即時反映
+curl -X POST http://127.0.0.1:8080/api/v1/policy/reload
+curl http://127.0.0.1:8080/api/v1/policy
+
+# DERP マップを再取得・マージして全接続ノードへ再配信
+curl -X POST http://127.0.0.1:8080/api/v1/derp/reload
+curl http://127.0.0.1:8080/api/v1/derp</pre>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <!-- =================================================================== -->
+    <!-- TAB 6: クライアント接続・Exit Node・検証結果                           -->
+    <!-- =================================================================== -->
+    <div id="tab-verify" class="tab-panel" role="tabpanel">
+      <section>
+        <h2>1. クライアント接続 &amp; Exit Node 運用手順</h2>
+        <div class="callout">
+          <strong>Windows クライアント接続時の注意:</strong> <code>--login-server=http://localhost:8080</code> では Windows 版 Tailscale の独自 DNS リゾルバが <code>lookup localhost: i/o timeout</code> を起こす場合があります。ローカル検証時は <strong><code>http://127.0.0.1:8080</code>（または WSL2 IP）</strong>、本番時は Caddy の <strong><code>https://&lt;ドメイン&gt;</code></strong> を指定してください。
+        </div>
+        <div class="grid">
+          <div class="card">
+            <h3>方式 A: PreAuthKey ログイン</h3>
+            <pre>tailscale up --login-server=http://127.0.0.1:8080 --reset --authkey=hskey-auth-...
+tailscale status
+ipconfig   # 100.64.0.2 / fd7a:115c:a1e0::1 / DNS Suffix 確認</pre>
+          </div>
+          <div class="card">
+            <h3>方式 B: Web ログイン（AuthURL）</h3>
+            <pre>tailscale logout
+tailscale up --login-server=http://127.0.0.1:8080 --reset
+# 表示された http://127.0.0.1:8080/register/... をブラウザで開き承認
+# 承認と同時に CLI 側の tailscale up が自動完了</pre>
+          </div>
+          <div class="card">
+            <h3>Exit Node / サブネットルーター運用</h3>
+            <pre># 出口側ノードで Exit Node を広告
+tailscale up --login-server=https://hs.example.com --authkey=hskey-auth-... --advertise-exit-node
+
+# headscale-rs 側で確認 &amp; 一括承認（即時 MapResponse 配信）
+curl http://127.0.0.1:8080/api/v1/routes
+curl -X POST http://127.0.0.1:8080/api/v1/node/2/routes/enable
+
+# 利用側 PC で出口ノードを指定
+tailscale set --exit-node=&lt;出口ノードの100.64.x.x&gt;</pre>
+          </div>
+          <div class="card">
+            <h3>社内プロキシ &amp; 役割分離の補足</h3>
+            <ul>
+              <li><strong>制御プレーン専用:</strong> <code>headscale-rs</code> 自体はデータ中継を行いません。別サーバー経由でインターネットに出るには Exit Node を 2 台目として参加させます。</li>
+              <li><strong>DERP (TCP 443) vs STUN (UDP 3478):</strong> UDP 遮断の社内 HTTP プロキシ環境でも、<code>HTTP CONNECT :443</code>（SSL 復号バイパス）が通れば DERP 経由で通信可能です。</li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      <section>
+        <h2>2. 自動テスト &amp; 実機検証結果一覧</h2>
+        <table>
+          <thead>
+            <tr><th>種別</th><th>テスト名 / 検証内容</th><th>結果</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>単体</td><td><code>derp::tests::test_merge_remote_and_local_derp_regions</code>（リモート＋ローカル DERP マージ）</td><td>PASS</td></tr>
+            <tr><td>単体</td><td><code>acl::tests::test_hujson_policy_and_peer_filtering</code>（HuJSON コメント除去・FilterRule・可視ピア制御）</td><td>PASS</td></tr>
+            <tr><td>単体</td><td><code>noise::test_client::test_noise_ik_handshake_and_transport</code>（Noise_IK 鍵交換＋マルチフレーム暗号化）</td><td>PASS</td></tr>
+            <tr><td>単体</td><td><code>tests::test_user_and_node_lifecycle</code>（SQLite ユーザー/ノード CRUD・IP 自動採番）</td><td>PASS</td></tr>
+            <tr><td>E2E</td><td><code>tests::test_ts2021_e2e_register_and_map</code>（<code>/key</code> → <code>/ts2021</code> → Noise → H2 → PreAuthKey → Exit/Subnet 承認 → zstd MapResponse）</td><td>PASS</td></tr>
+            <tr><td>E2E</td><td><code>tests::test_ts2021_web_login_followup</code>（AuthKey なし → <code>AuthURL</code> → <code>Followup</code> → <code>GET/POST /register/{id}</code> 承認 → <code>MachineAuthorized: true</code>）</td><td>PASS</td></tr>
+            <tr><td>実機</td><td>Windows Tailscale Client（<code>v=152</code>）接続確認（<code>btc.ts.net</code> / IPv4 <code>100.64.0.2</code> / IPv6 <code>fd7a:115c:a1e0::1</code>）</td><td>確認済</td></tr>
+          </tbody>
+        </table>
+      </section>
+    </div>
+
+    <!-- =================================================================== -->
+    <!-- TAB 7: Caddy サーバー連携 & Docker Compose                            -->
+    <!-- =================================================================== -->
+    <div id="tab-caddy" class="tab-panel" role="tabpanel">
+      <section>
+        <h2>1. Caddy 連携の設計ポイント（<code>*.btczoa.app</code> ワイルドカード &amp; 自動更新）</h2>
+        <div class="callout">
+          <strong>ACME 仕様上の重要な制約:</strong> Let's Encrypt で <strong>ワイルドカード証明書（<code>*.btczoa.app</code>）を発行・自動更新する場合は <code>DNS-01</code>（Cloudflare DNS API 連携）が必須</strong> です（<code>HTTP-01</code> は仕様上ワイルドカード不可）。<code>HTTP-01</code> のみで自動更新したい場合は、<code>hs.btczoa.app</code> のような単一ホスト証明書を選択します。いずれの方式でも、Caddy 内蔵の <code>CertMagic</code> が有効期限 90 日の残り 30 日時点で cron 不要の完全無停止自動更新を行います。
+        </div>
+        <ul>
+          <li><strong><code>config.yaml</code> の <code>server_url</code> を HTTPS URL へ変更:</strong> Web ログイン時に発行される <code>AuthURL</code> は <code>server_url</code> を基準に生成されるため、Caddy 公開時は必ず <code>server_url: https://hs.btczoa.app</code> とします。</li>
+          <li><strong><code>listen_addr</code> をループバック限定（推奨）:</strong> 既存サービス（<code>:8080</code> 等）と競合しない <code>listen_addr: 127.0.0.1:8085</code> とし、外部からの直接アクセスを遮断します。</li>
+          <li><strong>実クライアント IP のログ記録:</strong> <code>src/api.rs</code> の <code>log_request</code> ミドルウェアが Caddy の付与する <code>X-Forwarded-For</code> ヘッダを読み取り、全リクエスト前後ログに <code>client_ip</code> として記録します。</li>
+          <li><strong>管理 API（<code>/api/v1/*</code>）の保護:</strong> <code>Caddyfile.example</code> では <code>/api/v1/*</code> へのアクセスを <code>private_ranges</code> のみ許可し、外部からは <code>403 Forbidden</code> で遮断します。</li>
+        </ul>
+      </section>
+
+      <section>
+        <h2>2. <code>Caddyfile.example</code>（<code>*.btczoa.app</code> DNS-01 自動更新 &amp; 単一ホスト HTTP-01）</h2>
+        <div class="grid">
+          <div class="card">
+            <h3>パターン 1: <code>*.btczoa.app</code> ワイルドカード（DNS-01 / Cloudflare）</h3>
+            <pre>*.btczoa.app, btczoa.app {
+    tls {
+        dns cloudflare {env.CLOUDFLARE_API_TOKEN}
+        resolvers 1.1.1.1 1.0.0.1
+    }
+
+    @headscale host hs.btczoa.app
+    handle @headscale {
+        @admin_api path /api/v1/*
+        @not_local not remote_ip private_ranges
+        handle @admin_api {
+            handle @not_local {
+                respond "Forbidden" 403
+            }
+            reverse_proxy 127.0.0.1:8085 {
+                flush_interval -1
+            }
+        }
+        reverse_proxy 127.0.0.1:8085 {
+            flush_interval -1
+        }
+    }
+}</pre>
+          </div>
+          <div class="card">
+            <h3>パターン 2: <code>hs.btczoa.app</code> 単一ホスト（HTTP-01 自動更新）</h3>
+            <pre># 標準 Caddy バイナリのみ（DNS API 不要・TCP 80 開放必須）
+hs.btczoa.app {
+    @admin_api path /api/v1/*
+    @not_local not remote_ip private_ranges
+    handle @admin_api {
+        handle @not_local {
+            respond "Forbidden" 403
+        }
+        reverse_proxy 127.0.0.1:8085 {
+            flush_interval -1
+        }
+    }
+    reverse_proxy 127.0.0.1:8085 {
+        flush_interval -1
+    }
+}</pre>
+          </div>
+        </div>
+      </section>
+
+      <section>
+        <h2>3. ビルド・<code>systemd</code> 常駐（自動更新）&amp; 疎通確認</h2>
+        <div class="grid">
+          <div class="card">
+            <h3>Cloudflare DNS-01 プラグイン入り Caddy 構築 &amp; systemd 常駐</h3>
+            <pre># 1. Cloudflare DNS-01 対応 Caddy バイナリをビルド（ローカルで実行可）
+xcaddy build --with github.com/caddy-dns/cloudflare --output caddy
+
+# 2. サーバーへ配置（deploy/caddy.env.example, deploy/caddy.service.example を利用）
+sudo install -m 755 caddy /usr/local/bin/caddy
+sudo install -d -m 755 /etc/caddy
+sudo cp Caddyfile.example /etc/caddy/Caddyfile
+sudo cp deploy/caddy.env.example /etc/caddy/caddy.env
+sudo chmod 600 /etc/caddy/caddy.env   # CLOUDFLARE_API_TOKEN を記入
+sudo cp deploy/caddy.service.example /etc/systemd/system/caddy.service
+
+sudo systemctl daemon-reload
+sudo systemctl enable --now caddy
+sudo journalctl -u caddy -n 40 --no-pager</pre>
+          </div>
+          <div class="card">
+            <h3>自動更新の確認 &amp; Tailscale HTTPS 疎通テスト</h3>
+            <pre># 1. ワイルドカード証明書（SAN: *.btczoa.app, btczoa.app）と有効期限確認
+openssl s_client -connect hs.btczoa.app:443 -servername hs.btczoa.app &lt;/dev/null 2&gt;/dev/null \
+  | openssl x509 -noout -subject -issuer -dates -ext subjectAltName
+
+# 2. ヘルスチェック &amp; 管理 API 403 保護確認
+curl -i https://hs.btczoa.app/health
+curl -i "https://hs.btczoa.app/key?v=152"
+curl -i https://hs.btczoa.app/api/v1/node   # 外部からは 403 Forbidden
+
+# 3. 実機 Tailscale クライアントから HTTPS 接続
+tailscale up --login-server=https://hs.btczoa.app --reset</pre>
+          </div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <script>
+    (function () {
+      const buttons = document.querySelectorAll('.tab-btn');
+      const panels = {
+        overview: document.getElementById('tab-overview'),
+        flow: document.getElementById('tab-flow'),
+        'client-api': document.getElementById('tab-client-api'),
+        'admin-api': document.getElementById('tab-admin-api'),
+        config: document.getElementById('tab-config'),
+        verify: document.getElementById('tab-verify'),
+        caddy: document.getElementById('tab-caddy')
+      };
+      function activate(key) {
+        buttons.forEach(btn => {
+          const isMatch = btn.dataset.tab === key;
+          btn.classList.toggle('active', isMatch);
+          btn.setAttribute('aria-selected', String(isMatch));
+        });
+        Object.entries(panels).forEach(([k, el]) => {
+          if (el) el.classList.toggle('active', k === key);
+        });
+      }
+      buttons.forEach(btn => {
+        btn.addEventListener('click', () => activate(btn.dataset.tab));
+      });
+    })();
+  </script>
+</body>
+</html>

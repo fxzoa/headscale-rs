@@ -1,0 +1,39 @@
+# Rust build artifacts
+/target/
+**/*.rs.bk
+*.pdb
+
+# Certificates & private keys
+certs/
+*.pem
+*.key
+*.crt
+*.p12
+*.pfx
+noise_private.key
+
+# Local SQLite database
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+
+# Environment & runtime secrets (keep *.example templates)
+.env
+.env.*
+!.env.example
+deploy/caddy.env
+*.env
+!*.env.example
+
+# Logs & OS/editor files
+*.log
+*.tmp
+.DS_Store
+Thumbs.db
+tmp/
+.vscode/
+.idea/
+*.swp
+*.swo

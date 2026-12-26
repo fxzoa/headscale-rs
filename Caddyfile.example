@@ -1,0 +1,73 @@
+# =============================================================================
+# Caddyfile.example for headscale-rs (*.btczoa.app Wildcard + HTTP-01 option)
+# =============================================================================
+#
+# [IMPORTANT] ACME / Let's Encrypt Protocol Rule:
+#   - Wildcard certificates (`*.btczoa.app`) REQUIRE `DNS-01` (HTTP-01 cannot
+#     issue wildcard certificates per RFC 8555 / Let's Encrypt policy).
+#   - Caddy automatically renews certificates ~30 days before the 90-day expiry
+#     with zero downtime (no cron job required).
+#
+# -----------------------------------------------------------------------------
+# Pattern 1 (Recommended for *.btczoa.app): Wildcard via Cloudflare DNS-01
+#   Requires Caddy built with `xcaddy build --with github.com/caddy-dns/cloudflare`
+#   and `CLOUDFLARE_API_TOKEN` (Zone:DNS:Edit on btczoa.app) in environment.
+# -----------------------------------------------------------------------------
+*.btczoa.app, btczoa.app {
+    tls {
+        dns cloudflare {env.CLOUDFLARE_API_TOKEN}
+        resolvers 1.1.1.1 1.0.0.1
+    }
+
+    # Route hs.btczoa.app -> headscale-rs (update port if using 8080 vs 8085)
+    @headscale host hs.btczoa.app
+    handle @headscale {
+        @admin_api path /api/v1/*
+        @not_local not remote_ip private_ranges
+        handle @admin_api {
+            handle @not_local {
+                respond "Forbidden" 403
+            }
+            reverse_proxy 127.0.0.1:8085 {
+                flush_interval -1
+            }
+        }
+
+        # TS2021 (/key, /ts2021 Upgrade, /register/*, /health)
+        reverse_proxy 127.0.0.1:8085 {
+            flush_interval -1
+        }
+    }
+
+    # Optional: route other subdomains (e.g. dashboard) over the same wildcard cert
+    @dash host dash.btczoa.app
+    handle @dash {
+        reverse_proxy 127.0.0.1:8080
+    }
+
+    handle {
+        respond "Not Found" 404
+    }
+}
+
+# -----------------------------------------------------------------------------
+# Pattern 2 (HTTP-01 Auto-Renewal — Single Hostname Only, Standard Caddy Binary)
+#   If you want pure HTTP-01 without DNS plugins/API tokens, use a concrete
+#   hostname instead of `*.btczoa.app` (requires TCP 80 open from the Internet).
+# -----------------------------------------------------------------------------
+# hs.btczoa.app {
+#     @admin_api path /api/v1/*
+#     @not_local not remote_ip private_ranges
+#     handle @admin_api {
+#         handle @not_local {
+#             respond "Forbidden" 403
+#         }
+#         reverse_proxy 127.0.0.1:8085 {
+#             flush_interval -1
+#         }
+#     }
+#
+#     reverse_proxy 127.0.0.1:8085 {
+#         flush_interval -1
+#     }
+# }

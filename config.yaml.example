@@ -1,0 +1,20 @@
+server_url: http://127.0.0.1:8080
+listen_addr: 0.0.0.0:8080
+db_path: ./headscale.db
+noise_private_key_path: ./noise_private.key
+# Optional HuJSON/JSON ACL policy file (leave empty or comment out for default allow-all)
+# acl_policy_path: ./acl.json
+ip_prefixes:
+  - 100.64.0.0/10
+  - fd7a:115c:a1e0::/48
+dns:
+  base_domain: example.ts.net
+  magic_dns: true
+  nameservers:
+    - 1.1.1.1
+derp:
+  urls:
+    - https://controlplane.tailscale.com/derpmap/default
+  paths: []
+  auto_update_enabled: true
+  update_frequency_secs: 86400

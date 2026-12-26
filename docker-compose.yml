@@ -1,0 +1,35 @@
+services:
+  headscale-rs:
+    build: .
+    container_name: headscale-rs
+    restart: unless-stopped
+    volumes:
+      - ./config.yaml:/etc/headscale-rs/config.yaml:ro
+      - ./acl.json:/etc/headscale-rs/acl.json:ro
+      - ./data:/var/lib/headscale-rs
+    expose:
+      - "8080"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: headscale-caddy
+    restart: unless-stopped
+    depends_on:
+      headscale-rs:
+        condition: service_healthy
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  caddy_data:
+  caddy_config:

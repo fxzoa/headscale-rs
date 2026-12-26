@@ -1,0 +1,25 @@
+// Example Tailscale/Headscale-compatible HuJSON ACL policy for headscale-rs
+{
+  "groups": {
+    "group:admin": ["alice"],
+    "group:dev": ["alice", "bob"]
+  },
+  "hosts": {
+    "dns-server": "100.64.0.2"
+  },
+  "acls": [
+    // Admins can reach all nodes on all ports
+    {
+      "action": "accept",
+      "src": ["group:admin"],
+      "dst": ["*:*"]
+    },
+    // Developers can reach HTTP/HTTPS and SSH on dev nodes
+    {
+      "action": "accept",
+      "proto": "tcp",
+      "src": ["group:dev"],
+      "dst": ["group:dev:22,80,443"]
+    }
+  ]
+}
