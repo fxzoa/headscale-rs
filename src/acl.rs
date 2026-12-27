@@ -41,8 +41,99 @@ pub struct AclPolicy {
     pub groups: HashMap<String, Vec<String>>,
     #[serde(default)]
     pub hosts: HashMap<String, String>,
+    #[serde(rename = "tagOwners", default)]
+    pub tag_owners: HashMap<String, Vec<String>>,
     #[serde(default)]
     pub acls: Vec<AclRule>,
+    #[serde(default)]
+    pub grants: Vec<GrantRule>,
+    #[serde(default)]
+    pub ssh: Vec<SshRule>,
+    #[serde(rename = "autoApprovers", default)]
+    pub auto_approvers: AutoApprovers,
+    #[serde(rename = "nodeAttrs", default)]
+    pub node_attrs: Vec<NodeAttrGrant>,
+    #[serde(default)]
+    pub tests: Vec<AclTest>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GrantRule {
+    #[serde(default)]
+    pub src: Vec<String>,
+    #[serde(default)]
+    pub dst: Vec<String>,
+    #[serde(default)]
+    pub ip: Vec<String>,
+    #[serde(default)]
+    pub app: HashMap<String, serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SshRule {
+    pub action: String,
+    #[serde(default)]
+    pub src: Vec<String>,
+    #[serde(default)]
+    pub dst: Vec<String>,
+    #[serde(default)]
+    pub users: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct AutoApprovers {
+    #[serde(default)]
+    pub routes: HashMap<String, Vec<String>>,
+    #[serde(rename = "exitNode", default)]
+    pub exit_node: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NodeAttrGrant {
+    #[serde(default)]
+    pub target: Vec<String>,
+    #[serde(default)]
+    pub attr: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AclTest {
+    pub src: String,
+    #[serde(default)]
+    pub accept: Vec<String>,
+    #[serde(default)]
+    pub deny: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct TailcfgSshPolicy {
+    pub rules: Vec<TailcfgSshRule>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct TailcfgSshRule {
+    pub principals: Vec<TailcfgSshPrincipal>,
+    #[serde(rename = "SSHUsers")]
+    pub ssh_users: HashMap<String, String>,
+    pub action: TailcfgSshAction,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct TailcfgSshPrincipal {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub node_ip: String,
+    #[serde(default)]
+    pub any: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct TailcfgSshAction {
+    pub accept: bool,
+    pub allow_agent_forwarding: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -68,7 +159,12 @@ pub struct PolicySummary {
     pub source_path: Option<String>,
     pub group_count: usize,
     pub host_count: usize,
+    pub tag_owner_count: usize,
     pub rule_count: usize,
+    pub grant_count: usize,
+    pub ssh_rule_count: usize,
+    pub node_attr_count: usize,
+    pub test_count: usize,
 }
 
 impl AclEngine {
@@ -111,16 +207,221 @@ impl AclEngine {
                 source_path: self.source_path.clone(),
                 group_count: 0,
                 host_count: 0,
+                tag_owner_count: 0,
                 rule_count: 0,
+                grant_count: 0,
+                ssh_rule_count: 0,
+                node_attr_count: 0,
+                test_count: 0,
             },
             Some(p) => PolicySummary {
                 mode: "policy",
                 source_path: self.source_path.clone(),
                 group_count: p.groups.len(),
                 host_count: p.hosts.len(),
+                tag_owner_count: p.tag_owners.len(),
                 rule_count: p.acls.len(),
+                grant_count: p.grants.len(),
+                ssh_rule_count: p.ssh.len(),
+                node_attr_count: p.node_attrs.len(),
+                test_count: p.tests.len(),
             },
         }
+    }
+
+    pub fn node_tags(node: &Node) -> Vec<String> {
+        serde_json::from_str(&node.tags).unwrap_or_default()
+    }
+
+    pub fn can_own_tag(&self, user_name: &str, tag: &str) -> bool {
+        let Some(policy) = &self.policy else {
+            return true;
+        };
+        let Some(owners) = policy.tag_owners.get(tag) else {
+            return false;
+        };
+        for owner in owners {
+            let token = owner.trim();
+            if token == "*" || token == user_name || token.starts_with(&format!("{user_name}@")) {
+                return true;
+            }
+            if let Some(members) = policy.groups.get(token)
+                && members.iter().any(|m| {
+                    m.trim() == user_name || m.trim().starts_with(&format!("{user_name}@"))
+                })
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn should_auto_approve_route(
+        &self,
+        node: &Node,
+        prefix: &str,
+        users: &HashMap<i64, &User>,
+    ) -> bool {
+        let Some(policy) = &self.policy else {
+            return false;
+        };
+        let aliases = if prefix == "0.0.0.0/0" || prefix == "::/0" {
+            policy.auto_approvers.exit_node.as_slice()
+        } else {
+            match policy.auto_approvers.routes.get(prefix) {
+                Some(v) => v.as_slice(),
+                None => return false,
+            }
+        };
+        let single = [node.clone()];
+        aliases.iter().any(|a| {
+            let r = resolve_alias(a, policy, &single, users);
+            r.wildcard || r.node_ids.contains(&node.id)
+        })
+    }
+
+    pub fn allows_file_sharing(&self, target: &Node, users: &HashMap<i64, &User>) -> bool {
+        let Some(policy) = &self.policy else {
+            return true;
+        };
+        let mut explicit_allow = false;
+        let mut saw_file_sharing_attr = false;
+        let single = [target.clone()];
+        for attr_grant in &policy.node_attrs {
+            let matched = attr_grant.target.iter().any(|t| {
+                let r = resolve_alias(t, policy, &single, users);
+                r.wildcard || r.node_ids.contains(&target.id)
+            });
+            if !matched {
+                continue;
+            }
+            for attr in &attr_grant.attr {
+                let a = attr.trim().to_ascii_lowercase();
+                if a == "disable-file-sharing" || a == "no-taildrop" {
+                    return false;
+                }
+                if a == "file-sharing" || a == "taildrop" {
+                    saw_file_sharing_attr = true;
+                    explicit_allow = true;
+                }
+            }
+        }
+        if saw_file_sharing_attr {
+            return explicit_allow;
+        }
+        let global_restrict = policy.node_attrs.iter().any(|g| {
+            g.attr.iter().any(|a| {
+                let l = a.trim().to_ascii_lowercase();
+                l == "file-sharing" || l == "taildrop"
+            })
+        });
+        !global_restrict
+    }
+
+    pub fn compile_ssh_policy(
+        &self,
+        target: &Node,
+        all_nodes: &[Node],
+        users: &HashMap<i64, &User>,
+    ) -> Option<TailcfgSshPolicy> {
+        let policy = self.policy.as_ref()?;
+        if policy.ssh.is_empty() {
+            return None;
+        }
+        let mut rules = Vec::new();
+        for rule in &policy.ssh {
+            if !rule.action.eq_ignore_ascii_case("accept") {
+                continue;
+            }
+            let dst_matches = rule.dst.iter().any(|d| {
+                let r = resolve_alias(d, policy, all_nodes, users);
+                r.wildcard || r.node_ids.contains(&target.id)
+            });
+            if !dst_matches {
+                continue;
+            }
+            let mut principals = Vec::new();
+            for s in &rule.src {
+                let r = resolve_alias(s, policy, all_nodes, users);
+                if r.wildcard {
+                    principals.push(TailcfgSshPrincipal {
+                        node_ip: String::new(),
+                        any: true,
+                    });
+                } else {
+                    for ip in r.ips {
+                        principals.push(TailcfgSshPrincipal {
+                            node_ip: ip,
+                            any: false,
+                        });
+                    }
+                }
+            }
+            if principals.is_empty() {
+                continue;
+            }
+            let mut ssh_users = HashMap::new();
+            for u in &rule.users {
+                let trimmed = u.trim();
+                if trimmed == "autogroup:nonroot" {
+                    ssh_users.insert("*".to_string(), "=".to_string());
+                } else {
+                    ssh_users.insert(trimmed.to_string(), trimmed.to_string());
+                }
+            }
+            rules.push(TailcfgSshRule {
+                principals,
+                ssh_users,
+                action: TailcfgSshAction {
+                    accept: true,
+                    allow_agent_forwarding: true,
+                },
+            });
+        }
+        if rules.is_empty() {
+            None
+        } else {
+            Some(TailcfgSshPolicy { rules })
+        }
+    }
+
+    pub fn run_tests(&self, all_nodes: &[Node], users: &HashMap<i64, &User>) -> Result<()> {
+        let Some(policy) = &self.policy else {
+            return Ok(());
+        };
+        for test in &policy.tests {
+            let src_res = resolve_alias(&test.src, policy, all_nodes, users);
+            let Some(&src_id) = src_res.node_ids.iter().next() else {
+                bail!("ACL test src not found: {}", test.src);
+            };
+            let src_node = all_nodes.iter().find(|n| n.id == src_id).unwrap();
+            for acc in &test.accept {
+                let (host, _) = parse_dst_spec(acc)?;
+                let dst_res = resolve_alias(&host, policy, all_nodes, users);
+                let Some(&dst_id) = dst_res.node_ids.iter().next() else {
+                    bail!("ACL test accept dst not found: {acc}");
+                };
+                let dst_node = all_nodes.iter().find(|n| n.id == dst_id).unwrap();
+                let (_, allowed) = self.compile_for_node(src_node, all_nodes, users);
+                if !allowed.contains(&dst_node.id) {
+                    bail!(
+                        "ACL test FAILED: expected {} -> {acc} to be accepted",
+                        test.src
+                    );
+                }
+            }
+            for den in &test.deny {
+                let (host, _) = parse_dst_spec(den)?;
+                let dst_res = resolve_alias(&host, policy, all_nodes, users);
+                if let Some(&dst_id) = dst_res.node_ids.iter().next() {
+                    let (_, allowed) = self.compile_for_node(src_node, all_nodes, users);
+                    if allowed.contains(&dst_id) {
+                        bail!("ACL test FAILED: expected {} -> {den} to be denied", test.src);
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Compiles incoming `PacketFilter` rules for `target` and returns the set of peer node IDs
@@ -252,6 +553,68 @@ impl AclEngine {
             }
         }
 
+        // Evaluate grants (Tailscale v2 grant rules)
+        for grant in &policy.grants {
+            let mut src_ips = Vec::new();
+            let mut src_node_ids = HashSet::new();
+            let mut src_is_wild = false;
+            for s in &grant.src {
+                let r = resolve_alias(s, policy, all_nodes, users);
+                if r.wildcard {
+                    src_is_wild = true;
+                }
+                src_ips.extend(r.ips);
+                src_node_ids.extend(r.node_ids);
+            }
+            let src_includes_target = src_is_wild || src_node_ids.contains(&target.id);
+            let mut dst_matches_target = false;
+            let mut dst_ports = Vec::new();
+            for d in &grant.dst {
+                let r = resolve_alias(d, policy, all_nodes, users);
+                if r.wildcard || r.node_ids.contains(&target.id) {
+                    dst_matches_target = true;
+                }
+                if src_includes_target {
+                    allowed_peers.extend(r.node_ids.iter().copied());
+                }
+            }
+            if dst_matches_target {
+                allowed_peers.extend(src_node_ids.iter().copied());
+                let ports = if grant.ip.is_empty() {
+                    vec![PortRange {
+                        first: 0,
+                        last: 65535,
+                    }]
+                } else {
+                    grant
+                        .ip
+                        .iter()
+                        .flat_map(|spec| {
+                            let port_part = spec.split(':').nth(1).unwrap_or("*");
+                            parse_ports(port_part).unwrap_or_else(|_| {
+                                vec![PortRange {
+                                    first: 0,
+                                    last: 65535,
+                                }]
+                            })
+                        })
+                        .collect()
+                };
+                for p in ports {
+                    dst_ports.push(NetPortRange {
+                        ip: "*".to_string(),
+                        ports: p,
+                    });
+                }
+                filters.push(FilterRule {
+                    src_ips,
+                    dst_ports,
+                    ip_proto: Vec::new(),
+                });
+            }
+        }
+
+        allowed_peers.remove(&target.id);
         (filters, allowed_peers)
     }
 }
@@ -294,6 +657,23 @@ fn resolve_alias(
             out.node_ids.extend(sub.node_ids);
         }
         return out;
+    }
+
+    if token.starts_with("tag:") {
+        let mut ips = Vec::new();
+        let mut node_ids = HashSet::new();
+        for node in all_nodes {
+            if AclEngine::node_tags(node).iter().any(|t| t == token) {
+                ips.push(node.ipv4.clone());
+                ips.push(node.ipv6.clone());
+                node_ids.insert(node.id);
+            }
+        }
+        return ResolvedAlias {
+            wildcard: false,
+            ips,
+            node_ids,
+        };
     }
 
     if let Some(host_target) = policy.hosts.get(token) {
@@ -532,6 +912,7 @@ mod tests {
             endpoints: "[]".to_string(),
             os: String::new(),
             services: "[]".to_string(),
+            tags: "[]".to_string(),
             ephemeral: false,
             expiry: None,
             last_seen: now,

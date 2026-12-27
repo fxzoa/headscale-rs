@@ -35,6 +35,7 @@ pub struct AppState {
     pub acl: Arc<RwLock<AclEngine>>,
     pub pending_auths: Arc<PendingAuthStore>,
     pub online_nodes: Arc<RwLock<HashMap<i64, usize>>>,
+    pub embedded_derp: crate::derp_server::EmbeddedDerpState,
     pub map_updates_tx: broadcast::Sender<()>,
 }
 
@@ -180,6 +181,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/node/{id}/rename", post(rename_node))
         .route("/node/{id}/move", post(move_node))
         .route("/node/{id}/expire", post(expire_node))
+        .route("/node/{id}/tags", post(set_node_tags))
         .route("/node/{id}/routes/enable", post(enable_node_routes))
         .route("/routes", get(list_routes))
         .route("/routes/{id}/enable", post(enable_route))
@@ -197,6 +199,11 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/health", get(health))
         .route("/key", get(get_server_key))
         .route("/ts2021", post(ts2021::ts2021_upgrade_handler))
+        .route("/derp", get(crate::derp_server::derp_upgrade_handler))
+        .route(
+            "/derp/latency-check",
+            get(crate::derp_server::derp_latency_check),
+        )
         .route("/verify", post(derp_verify_client))
         .route(
             "/register/{auth_id}",
@@ -1080,4 +1087,64 @@ async fn derp_verify_client(
         "derper client verification"
     );
     (StatusCode::OK, Json(DerpAdmitClientResponse { allow }))
+}
+
+#[derive(Deserialize)]
+pub struct SetNodeTagsRequest {
+    #[serde(default)]
+    pub tags: Vec<String>,
+}
+
+async fn set_node_tags(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+    Json(req): Json<SetNodeTagsRequest>,
+) -> impl IntoResponse {
+    let Some(node) = (match state.db.get_node_by_id(id).await {
+        Ok(n) => n,
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": e.to_string() })),
+            );
+        }
+    }) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "node not found" })),
+        );
+    };
+    let user = state.db.get_user_by_id(node.user_id).await.ok().flatten();
+    let user_name = user.as_ref().map(|u| u.name.as_str()).unwrap_or("");
+    {
+        let acl = state.acl.read().await;
+        for tag in &req.tags {
+            if !tag.starts_with("tag:") {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({ "error": format!("tag must start with 'tag:': {tag}") })),
+                );
+            }
+            if !acl.can_own_tag(user_name, tag) {
+                return (
+                    StatusCode::FORBIDDEN,
+                    Json(serde_json::json!({ "error": format!("user '{user_name}' is not allowed to own {tag}") })),
+                );
+            }
+        }
+    }
+    match state.db.set_node_tags(id, &req.tags).await {
+        Ok(Some(updated)) => {
+            let _ = state.map_updates_tx.send(());
+            (StatusCode::OK, Json(serde_json::json!({ "node": updated })))
+        }
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "node not found" })),
+        ),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        ),
+    }
 }

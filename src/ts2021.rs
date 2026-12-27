@@ -189,11 +189,24 @@ struct DnsResolver {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "PascalCase")]
+struct TailcfgExtraRecord {
+    name: String,
+    #[serde(rename = "Type")]
+    record_type: String,
+    value: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "PascalCase")]
 struct TailcfgDnsConfig {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     resolvers: Vec<DnsResolver>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    routes: BTreeMap<String, Vec<DnsResolver>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     domains: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    extra_records: Vec<TailcfgExtraRecord>,
     proxied: bool,
 }
 
@@ -214,6 +227,8 @@ struct MapResponse {
     domain: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     packet_filter: Option<Vec<FilterRule>>,
+    #[serde(rename = "SSHPolicy", skip_serializing_if = "Option::is_none")]
+    ssh_policy: Option<crate::acl::TailcfgSshPolicy>,
     #[serde(skip_serializing_if = "Option::is_none")]
     user_profiles: Option<Vec<UserProfile>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -252,6 +267,7 @@ fn node_to_tailcfg(
     base_domain: &str,
     home_derp: u16,
     is_online: bool,
+    allow_file_sharing: bool,
 ) -> TailcfgNode {
     let label = sanitize_dns_label(&node.given_name);
     let domain = base_domain.trim_end_matches('.');
@@ -277,9 +293,12 @@ fn node_to_tailcfg(
 
     let endpoints: Vec<String> = serde_json::from_str(&node.endpoints).unwrap_or_default();
     let services: Vec<serde_json::Value> = serde_json::from_str(&node.services).unwrap_or_default();
-    let capabilities = vec![CAP_FILE_SHARING.to_string()];
+    let mut capabilities = Vec::new();
     let mut cap_map = BTreeMap::new();
-    cap_map.insert(CAP_FILE_SHARING.to_string(), Vec::new());
+    if allow_file_sharing {
+        capabilities.push(CAP_FILE_SHARING.to_string());
+        cap_map.insert(CAP_FILE_SHARING.to_string(), Vec::new());
+    }
 
     TailcfgNode {
         id: node.id,
@@ -346,23 +365,38 @@ async fn build_full_map_response(
     let home_derp = derp::default_home_derp(derp_map.as_ref());
     let base_domain = &app.config.dns.base_domain;
 
-    let (packet_filter, allowed_peer_ids) = {
+    let (packet_filter, allowed_peer_ids, ssh_policy, self_file_sharing, peer_file_sharing) = {
         let acl = app.acl.read().await;
-        acl.compile_for_node(self_node, &all_nodes, &user_map)
+        let (pf, ap) = acl.compile_for_node(self_node, &all_nodes, &user_map);
+        let ssh = acl.compile_ssh_policy(self_node, &all_nodes, &user_map);
+        let self_fs = acl.allows_file_sharing(self_node, &user_map);
+        let peer_fs: HashMap<i64, bool> = all_nodes
+            .iter()
+            .map(|n| (n.id, acl.allows_file_sharing(n, &user_map)))
+            .collect();
+        (pf, ap, ssh, self_fs, peer_fs)
     };
 
     let online_snapshot = app.online_nodes.read().await;
     let empty_routes: Vec<&Route> = Vec::new();
     let self_routes = routes_by_node.get(&self_node.id).unwrap_or(&empty_routes);
     let self_online = online_snapshot.get(&self_node.id).copied().unwrap_or(0) > 0;
-    let self_tailcfg = node_to_tailcfg(self_node, self_routes, base_domain, home_derp, self_online);
+    let self_tailcfg = node_to_tailcfg(
+        self_node,
+        self_routes,
+        base_domain,
+        home_derp,
+        self_online,
+        self_file_sharing,
+    );
     let peers: Vec<TailcfgNode> = all_nodes
         .iter()
         .filter(|n| n.id != self_node.id && allowed_peer_ids.contains(&n.id))
         .map(|n| {
             let nr = routes_by_node.get(&n.id).unwrap_or(&empty_routes);
             let n_online = online_snapshot.get(&n.id).copied().unwrap_or(0) > 0;
-            node_to_tailcfg(n, nr, base_domain, home_derp, n_online)
+            let n_fs = peer_file_sharing.get(&n.id).copied().unwrap_or(true);
+            node_to_tailcfg(n, nr, base_domain, home_derp, n_online, n_fs)
         })
         .collect();
     drop(online_snapshot);
@@ -383,6 +417,32 @@ async fn build_full_map_response(
         })
         .collect();
 
+    let split_routes: BTreeMap<String, Vec<DnsResolver>> = app
+        .config
+        .dns
+        .split_dns
+        .iter()
+        .map(|(dom, nss)| {
+            (
+                dom.clone(),
+                nss.iter()
+                    .map(|ns| DnsResolver { addr: ns.clone() })
+                    .collect(),
+            )
+        })
+        .collect();
+    let extra_records: Vec<TailcfgExtraRecord> = app
+        .config
+        .dns
+        .extra_records
+        .iter()
+        .map(|r| TailcfgExtraRecord {
+            name: r.name.clone(),
+            record_type: r.record_type.clone(),
+            value: r.value.clone(),
+        })
+        .collect();
+
     let dns_config = TailcfgDnsConfig {
         resolvers: app
             .config
@@ -391,11 +451,13 @@ async fn build_full_map_response(
             .iter()
             .map(|ns| DnsResolver { addr: ns.clone() })
             .collect(),
+        routes: split_routes,
         domains: if base_domain.is_empty() {
             vec![]
         } else {
             vec![base_domain.clone()]
         },
+        extra_records,
         proxied: app.config.dns.magic_dns,
     };
 
@@ -407,6 +469,7 @@ async fn build_full_map_response(
         dns_config: Some(dns_config),
         domain: Some(base_domain.clone()),
         packet_filter: Some(packet_filter),
+        ssh_policy,
         user_profiles: Some(user_profiles),
         control_time: Some(Utc::now()),
     })
@@ -971,19 +1034,41 @@ async fn map_handler(
         }
     };
 
-    if let Some(hi) = req.hostinfo.as_ref()
-        && let Ok(routes_changed) = session
+    if let Some(hi) = req.hostinfo.as_ref() {
+        if let Ok(routes_changed) = session
             .app
             .db
             .sync_advertised_routes(updated_node.id, &hi.routable_ips)
             .await
-        && routes_changed
-    {
-        tracing::info!(
-            node_id = updated_node.id,
-            routable_ips = ?hi.routable_ips,
-            "[MAP] Synchronized advertised routes"
-        );
+            && routes_changed
+        {
+            tracing::info!(
+                node_id = updated_node.id,
+                routable_ips = ?hi.routable_ips,
+                "[MAP] Synchronized advertised routes"
+            );
+        }
+        // Apply autoApprovers from ACL policy
+        if !hi.routable_ips.is_empty()
+            && let Ok(all_users) = session.app.db.list_users().await
+            && let Ok(node_routes) = session.app.db.list_routes_for_node(updated_node.id).await
+        {
+            let user_map: HashMap<i64, &User> = all_users.iter().map(|u| (u.id, u)).collect();
+            let acl = session.app.acl.read().await;
+            for r in node_routes {
+                if r.advertised
+                    && !r.enabled
+                    && acl.should_auto_approve_route(&updated_node, &r.prefix, &user_map)
+                {
+                    let _ = session.app.db.set_route_enabled(r.id, true).await;
+                    tracing::info!(
+                        node_id = updated_node.id,
+                        prefix = %r.prefix,
+                        "[ACL] auto-approved route"
+                    );
+                }
+            }
+        }
     }
 
     let _ = session.app.map_updates_tx.send(());

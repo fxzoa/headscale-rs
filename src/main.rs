@@ -5,6 +5,7 @@ mod config;
 mod crypto;
 mod db;
 mod derp;
+mod derp_server;
 mod noise;
 mod ts2021;
 
@@ -76,6 +77,7 @@ enum NodeCommands {
     Rename { id: i64, name: String },
     Move { id: i64, user: String },
     Expire { id: i64 },
+    Tag { id: i64, tags: Vec<String> },
 }
 
 #[derive(Subcommand)]
@@ -160,6 +162,15 @@ async fn main() -> Result<()> {
             let noise_key =
                 NoiseKeypair::load_or_generate(std::path::Path::new(&cfg.noise_private_key_path))?;
             let initial_derp = derp::load_merged_derp_map(&cfg.derp).await;
+            let initial_derp = derp_server::inject_embedded_derp_region(
+                initial_derp,
+                &cfg.embedded_derp,
+                &cfg.server_url,
+            );
+            let embedded_derp = derp_server::EmbeddedDerpState::from_noise_key(&noise_key);
+            if cfg.embedded_derp.enabled && cfg.embedded_derp.stun_enabled {
+                derp_server::spawn_stun_server(cfg.embedded_derp.stun_port);
+            }
             let acl_engine = acl::AclEngine::load_optional(cfg.acl_policy_path.as_deref())?;
             let addr = cfg.listen_addr.clone();
             let derp_cfg = cfg.derp.clone();
@@ -175,6 +186,7 @@ async fn main() -> Result<()> {
                 acl: Arc::new(RwLock::new(acl_engine)),
                 pending_auths: Arc::new(auth::PendingAuthStore::new()),
             online_nodes: Arc::new(RwLock::new(std::collections::HashMap::new())),
+                embedded_derp,
                 map_updates_tx,
             });
             let app = api::router(state);
@@ -250,6 +262,25 @@ async fn main() -> Result<()> {
                 match db.set_node_expiry(id, Some(chrono::Utc::now())).await? {
                     Some(n) => println!("Node expired: id={} hostname={}", n.id, n.hostname),
                     None => anyhow::bail!("node not found: {id}"),
+                }
+            }
+            NodeCommands::Tag { id, tags } => {
+                let Some(node) = db.get_node_by_id(id).await? else {
+                    anyhow::bail!("node not found: {id}");
+                };
+                let user = db.get_user_by_id(node.user_id).await?;
+                let user_name = user.as_ref().map(|u| u.name.as_str()).unwrap_or("");
+                let acl_engine = acl::AclEngine::load_optional(cfg.acl_policy_path.as_deref())?;
+                for t in &tags {
+                    if !t.starts_with("tag:") {
+                        anyhow::bail!("tag must start with 'tag:': {t}");
+                    }
+                    if !acl_engine.can_own_tag(user_name, t) {
+                        anyhow::bail!("user '{user_name}' is not allowed to own {t}");
+                    }
+                }
+                if let Some(n) = db.set_node_tags(id, &tags).await? {
+                    println!("Node tagged: id={} tags={}", n.id, n.tags);
                 }
             }
         },
@@ -406,6 +437,7 @@ mod tests {
             acl: Arc::new(RwLock::new(acl::AclEngine::allow_all())),
             pending_auths: Arc::new(auth::PendingAuthStore::new()),
             online_nodes: Arc::new(RwLock::new(std::collections::HashMap::new())),
+            embedded_derp: derp_server::EmbeddedDerpState::from_noise_key(&NoiseKeypair::generate()),
             map_updates_tx,
         });
 
@@ -568,6 +600,7 @@ mod tests {
             acl: Arc::new(RwLock::new(acl::AclEngine::allow_all())),
             pending_auths: Arc::new(auth::PendingAuthStore::new()),
             online_nodes: Arc::new(RwLock::new(std::collections::HashMap::new())),
+            embedded_derp: derp_server::EmbeddedDerpState::from_noise_key(&NoiseKeypair::generate()),
             map_updates_tx,
         });
 
@@ -723,6 +756,7 @@ mod tests {
             acl: Arc::new(RwLock::new(acl::AclEngine::allow_all())),
             pending_auths,
             online_nodes: Arc::new(RwLock::new(std::collections::HashMap::new())),
+            embedded_derp: derp_server::EmbeddedDerpState::from_noise_key(&NoiseKeypair::generate()),
             map_updates_tx,
         });
 
@@ -775,6 +809,7 @@ mod tests {
             acl: Arc::new(RwLock::new(acl::AclEngine::allow_all())),
             pending_auths: Arc::new(auth::PendingAuthStore::new()),
             online_nodes: Arc::new(RwLock::new(std::collections::HashMap::new())),
+            embedded_derp: derp_server::EmbeddedDerpState::from_noise_key(&NoiseKeypair::generate()),
             map_updates_tx,
         });
 
@@ -929,6 +964,7 @@ mod tests {
             acl: Arc::new(RwLock::new(acl::AclEngine::allow_all())),
             pending_auths: Arc::new(auth::PendingAuthStore::new()),
             online_nodes: Arc::new(RwLock::new(std::collections::HashMap::new())),
+            embedded_derp: derp_server::EmbeddedDerpState::from_noise_key(&NoiseKeypair::generate()),
             map_updates_tx,
         });
         let server_task = tokio::spawn(async move {
@@ -1004,6 +1040,7 @@ mod tests {
             acl: Arc::new(RwLock::new(acl::AclEngine::allow_all())),
             pending_auths: Arc::new(auth::PendingAuthStore::new()),
             online_nodes: Arc::new(RwLock::new(std::collections::HashMap::new())),
+            embedded_derp: derp_server::EmbeddedDerpState::from_noise_key(&NoiseKeypair::generate()),
             map_updates_tx,
         });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
@@ -1100,6 +1137,69 @@ mod tests {
         assert_eq!(deny_expired["Allow"], false);
 
         server.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_advanced_acl_and_split_dns() -> Result<()> {
+        let hujson = r#"
+        {
+          "groups": { "group:admin": ["alice"] },
+          "tagOwners": { "tag:server": ["group:admin"] },
+          "grants": [
+            { "src": ["alice"], "dst": ["tag:server"], "ip": ["tcp:443"] }
+          ],
+          "ssh": [
+            { "action": "accept", "src": ["alice"], "dst": ["tag:server"], "users": ["autogroup:nonroot"] }
+          ],
+          "autoApprovers": {
+            "exitNode": ["tag:server"],
+            "routes": { "192.168.10.0/24": ["tag:server"] }
+          },
+          "nodeAttrs": [
+            { "target": ["bob"], "attr": ["disable-file-sharing"] }
+          ],
+          "tests": [
+            { "src": "alice", "accept": ["tag:server:443"], "deny": ["bob:443"] }
+          ]
+        }
+        "#;
+        let engine = acl::AclEngine::from_hujson(hujson, None)?;
+        assert!(engine.can_own_tag("alice", "tag:server"));
+        assert!(!engine.can_own_tag("bob", "tag:server"));
+
+        let db = Database::connect(":memory:").await?;
+        let alice = db.create_user("alice").await?;
+        let bob = db.create_user("bob").await?;
+        let n_alice = db.upsert_node("mkey:a", "nkey:a", "", "alice-pc", alice.id).await?;
+        let n_bob = db.upsert_node("mkey:b", "nkey:b", "", "bob-pc", bob.id).await?;
+        let n_srv = db.upsert_node("mkey:s", "nkey:s", "", "srv-1", alice.id).await?;
+        let n_srv = db
+            .set_node_tags(n_srv.id, &["tag:server".to_string()])
+            .await?
+            .unwrap();
+        let all_nodes = vec![n_alice.clone(), n_bob.clone(), n_srv.clone()];
+        let all_users = [alice, bob];
+        let user_map: std::collections::HashMap<i64, &db::User> =
+            all_users.iter().map(|u| (u.id, u)).collect();
+
+        assert!(engine.allows_file_sharing(&n_alice, &user_map));
+        assert!(!engine.allows_file_sharing(&n_bob, &user_map));
+        assert!(engine.should_auto_approve_route(&n_srv, "0.0.0.0/0", &user_map));
+        assert!(engine.should_auto_approve_route(&n_srv, "192.168.10.0/24", &user_map));
+        assert!(!engine.should_auto_approve_route(&n_bob, "0.0.0.0/0", &user_map));
+        assert!(engine.compile_ssh_policy(&n_srv, &all_nodes, &user_map).is_some());
+        engine.run_tests(&all_nodes, &user_map)?;
+
+        let mut cfg = Config::default();
+        cfg.dns.split_dns.insert("corp.local".to_string(), vec!["10.0.0.53".to_string()]);
+        cfg.dns.extra_records.push(config::ExtraDnsRecord {
+            name: "api.corp.local".to_string(),
+            record_type: "A".to_string(),
+            value: "100.64.0.99".to_string(),
+        });
+        assert_eq!(cfg.dns.split_dns.len(), 1);
+        assert_eq!(cfg.dns.extra_records.len(), 1);
         Ok(())
     }
 }

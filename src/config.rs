@@ -1,7 +1,7 @@
 use anyhow::{Context, Result};
 use ipnet::IpNet;
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::{collections::BTreeMap, path::Path};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
@@ -20,6 +20,64 @@ pub struct Config {
     pub web_login: WebLoginConfig,
     #[serde(default)]
     pub api_auth: ApiAuthConfig,
+    #[serde(default)]
+    pub embedded_derp: EmbeddedDerpConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EmbeddedDerpConfig {
+    /// Disabled by default when using an external `derper` process.
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub stun_enabled: bool,
+    #[serde(default = "default_stun_port")]
+    pub stun_port: u16,
+    #[serde(default = "default_true")]
+    pub verify_clients: bool,
+    #[serde(default = "default_embedded_derp_region_id")]
+    pub region_id: u16,
+    #[serde(default = "default_embedded_derp_region_code")]
+    pub region_code: String,
+    #[serde(default = "default_embedded_derp_region_name")]
+    pub region_name: String,
+    /// Public hostname advertised in DERPMap (defaults to host of server_url).
+    #[serde(default)]
+    pub hostname: Option<String>,
+    #[serde(default = "default_embedded_derp_port")]
+    pub derp_port: u16,
+}
+
+impl Default for EmbeddedDerpConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            stun_enabled: false,
+            stun_port: default_stun_port(),
+            verify_clients: true,
+            region_id: default_embedded_derp_region_id(),
+            region_code: default_embedded_derp_region_code(),
+            region_name: default_embedded_derp_region_name(),
+            hostname: None,
+            derp_port: default_embedded_derp_port(),
+        }
+    }
+}
+
+fn default_stun_port() -> u16 {
+    3478
+}
+fn default_embedded_derp_region_id() -> u16 {
+    900
+}
+fn default_embedded_derp_region_code() -> String {
+    "embedded".to_string()
+}
+fn default_embedded_derp_region_name() -> String {
+    "Embedded DERP (headscale-rs)".to_string()
+}
+fn default_embedded_derp_port() -> u16 {
+    443
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -63,6 +121,14 @@ impl WebLoginConfig {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ExtraDnsRecord {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub record_type: String,
+    pub value: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct DnsConfig {
     pub base_domain: String,
@@ -70,6 +136,12 @@ pub struct DnsConfig {
     pub magic_dns: bool,
     #[serde(default)]
     pub nameservers: Vec<String>,
+    /// Split DNS: domain suffix -> upstream nameserver list.
+    #[serde(default)]
+    pub split_dns: BTreeMap<String, Vec<String>>,
+    /// Custom static DNS A/AAAA records distributed via MagicDNS ExtraRecords.
+    #[serde(default)]
+    pub extra_records: Vec<ExtraDnsRecord>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -119,10 +191,13 @@ impl Default for Config {
                 base_domain: "example.ts.net".to_string(),
                 magic_dns: true,
                 nameservers: vec!["1.1.1.1".to_string()],
+                split_dns: BTreeMap::new(),
+                extra_records: Vec::new(),
             },
             derp: DerpConfig::default(),
             web_login: WebLoginConfig::default(),
             api_auth: ApiAuthConfig::default(),
+            embedded_derp: EmbeddedDerpConfig::default(),
         }
     }
 }

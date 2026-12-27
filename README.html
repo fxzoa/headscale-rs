@@ -1529,6 +1529,18 @@ curl -sS -u "admin:&lt;PASS&gt;" -X POST \
               <td><code>apikeys create [--expiration-secs &lt;s&gt;]</code><br><code>apikeys list</code><br><code>apikeys expire &lt;id_or_prefix&gt;</code></td>
               <td>REST API 用 Bearer キーの発行（平文は 1 回のみ表示）・一覧・失効</td>
             </tr>
+            <tr>
+              <td><strong>ACL・タグ</strong></td>
+              <td><code>POST /api/v1/node/{id}/tags</code></td>
+              <td><code>nodes tag &lt;id&gt; &lt;tag:...&gt;</code></td>
+              <td><code>tagOwners</code> で所有権を検証してノードタグを設定（<code>grants</code> / <code>ssh</code> / <code>autoApprovers</code> / <code>nodeAttrs</code> / <code>tests</code> と連動）</td>
+            </tr>
+            <tr>
+              <td><strong>DNS・DERP</strong></td>
+              <td><code>GET /derp</code>（Upgrade v2）<br><code>GET /derp/latency-check</code></td>
+              <td><code>config.yaml</code>:<br><code>dns.split_dns</code> / <code>dns.extra_records</code><br><code>embedded_derp.*</code></td>
+              <td>Split DNS（<code>Routes</code>）・カスタム A/AAAA（<code>ExtraRecords</code>）・内蔵 DERP/STUN サーバー（デフォルト <code>enabled: false</code>）</td>
+            </tr>
           </tbody>
         </table>
         <div class="callout">
@@ -1541,9 +1553,9 @@ curl -sS -u "admin:&lt;PASS&gt;" -X POST \
         <div class="grid">
           <div class="card">
             <h3>ビルド・テスト</h3>
-            <pre>cargo test            # 11 passed; 0 failed
+            <pre>cargo test            # 14 passed; 0 failed
 cargo build --release # target/release/headscale-rs (16MB)</pre>
-            <p>新規統合テスト <code>test_api_key_auth_and_lifecycle_ops</code> で、Bearer 認証（401/200/失効後 401）、ノード rename/move/expire/ephemeral 削除、ユーザー rename/delete、PreAuthKey list/expire を一括検証済みです。</p>
+            <p>統合テスト <code>test_api_key_auth_and_lifecycle_ops</code>（Bearer 認証・<code>/verify</code>・ライフサイクル）、<code>test_advanced_acl_and_split_dns</code>（<code>tagOwners</code> / <code>grants</code> / <code>ssh</code> / <code>autoApprovers</code> / <code>nodeAttrs</code> / <code>tests</code> / Split DNS / ExtraRecords）、<code>test_stun_binding_response</code>・<code>test_embedded_derp_relay_packet</code> をすべて検証済みです。</p>
           </div>
           <div class="card">
             <h3>本番 DB 実測（<code>os</code> / <code>peerapi</code> 保存確認）</h3>
@@ -1567,16 +1579,6 @@ cargo build --release # target/release/headscale-rs (16MB)</pre>
               <td>OIDC / SSO ログイン、gRPC 管理 API、公式 <code>headscale</code> REST API v1 の完全スキーマ互換</td>
             </tr>
             <tr>
-              <td><span class="pill">中</span></td>
-              <td>ネットワーク / DERP</td>
-              <td>Embedded DERP サーバー（現在は別プロセス <code>derper</code> + <code>POST /verify</code> で運用）、ACL に応じた <code>file-sharing</code> 付与制御</td>
-            </tr>
-            <tr>
-              <td><span class="pill">中</span></td>
-              <td>ACL・DNS</td>
-              <td><code>tagOwners</code>、Tailscale SSH（<code>ssh</code>）、<code>autoApprovers</code>、<code>grants</code>、<code>nodeAttrs</code>、ACL 単体テスト（<code>tests</code>）、Split DNS / ExtraRecords</td>
-            </tr>
-            <tr>
               <td><span class="pill">低</span></td>
               <td>運用・監視</td>
               <td>Prometheus メトリクス（<code>/metrics</code>）、PostgreSQL 対応、<code>config.yaml</code> 全体ホットリロード</td>
@@ -1598,7 +1600,8 @@ cargo build --release # target/release/headscale-rs (16MB)</pre>
         config: document.getElementById('tab-config'),
         verify: document.getElementById('tab-verify'),
         caddy: document.getElementById('tab-caddy'),
-        auth: document.getElementById('tab-auth')
+        auth: document.getElementById('tab-auth'),
+        lifecycle: document.getElementById('tab-lifecycle')
       };
       function activate(key) {
         buttons.forEach(btn => {

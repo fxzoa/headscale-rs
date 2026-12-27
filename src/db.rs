@@ -36,6 +36,7 @@ pub struct Node {
     pub endpoints: String,
     pub os: String,
     pub services: String,
+    pub tags: String,
     pub ephemeral: bool,
     pub expiry: Option<DateTime<Utc>>,
     pub last_seen: DateTime<Utc>,
@@ -116,6 +117,7 @@ impl Database {
                 endpoints TEXT NOT NULL DEFAULT '[]',
                 os TEXT NOT NULL DEFAULT '',
                 services TEXT NOT NULL DEFAULT '[]',
+                tags TEXT NOT NULL DEFAULT '[]',
                 ephemeral INTEGER NOT NULL DEFAULT 0,
                 expiry TEXT,
                 last_seen TEXT NOT NULL,
@@ -154,6 +156,11 @@ impl Database {
         }
         if !existing_cols.iter().any(|c| c == "services") {
             sqlx::query("ALTER TABLE nodes ADD COLUMN services TEXT NOT NULL DEFAULT '[]'")
+                .execute(&self.pool)
+                .await?;
+        }
+        if !existing_cols.iter().any(|c| c == "tags") {
+            sqlx::query("ALTER TABLE nodes ADD COLUMN tags TEXT NOT NULL DEFAULT '[]'")
                 .execute(&self.pool)
                 .await?;
         }
@@ -359,7 +366,7 @@ impl Database {
 
     pub async fn list_nodes(&self) -> Result<Vec<Node>> {
         let rows = sqlx::query_as::<_, Node>(
-            "SELECT id, machine_key, node_key, disco_key, hostname, given_name, user_id, ipv4, ipv6, endpoints, os, services, ephemeral, expiry, last_seen, created_at FROM nodes ORDER BY id",
+            "SELECT id, machine_key, node_key, disco_key, hostname, given_name, user_id, ipv4, ipv6, endpoints, os, services, tags, ephemeral, expiry, last_seen, created_at FROM nodes ORDER BY id",
         )
         .fetch_all(&self.pool)
         .await?;
@@ -368,7 +375,7 @@ impl Database {
 
     pub async fn get_node_by_id(&self, node_id: i64) -> Result<Option<Node>> {
         let row = sqlx::query_as::<_, Node>(
-            "SELECT id, machine_key, node_key, disco_key, hostname, given_name, user_id, ipv4, ipv6, endpoints, os, services, ephemeral, expiry, last_seen, created_at FROM nodes WHERE id = ?",
+            "SELECT id, machine_key, node_key, disco_key, hostname, given_name, user_id, ipv4, ipv6, endpoints, os, services, tags, ephemeral, expiry, last_seen, created_at FROM nodes WHERE id = ?",
         )
         .bind(node_id)
         .fetch_optional(&self.pool)
@@ -378,7 +385,7 @@ impl Database {
 
     pub async fn get_node_by_machine_key(&self, machine_key: &str) -> Result<Option<Node>> {
         let row = sqlx::query_as::<_, Node>(
-            "SELECT id, machine_key, node_key, disco_key, hostname, given_name, user_id, ipv4, ipv6, endpoints, os, services, ephemeral, expiry, last_seen, created_at FROM nodes WHERE machine_key = ?",
+            "SELECT id, machine_key, node_key, disco_key, hostname, given_name, user_id, ipv4, ipv6, endpoints, os, services, tags, ephemeral, expiry, last_seen, created_at FROM nodes WHERE machine_key = ?",
         )
         .bind(machine_key)
         .fetch_optional(&self.pool)
@@ -392,7 +399,7 @@ impl Database {
             return Ok(false);
         }
         let row = sqlx::query_as::<_, Node>(
-            "SELECT id, machine_key, node_key, disco_key, hostname, given_name, user_id, ipv4, ipv6, endpoints, os, services, ephemeral, expiry, last_seen, created_at FROM nodes WHERE node_key = ?",
+            "SELECT id, machine_key, node_key, disco_key, hostname, given_name, user_id, ipv4, ipv6, endpoints, os, services, tags, ephemeral, expiry, last_seen, created_at FROM nodes WHERE node_key = ?",
         )
         .bind(trimmed)
         .fetch_optional(&self.pool)
@@ -488,6 +495,19 @@ impl Database {
         self.get_node_by_id(node_id).await
     }
 
+    pub async fn set_node_tags(&self, node_id: i64, tags: &[String]) -> Result<Option<Node>> {
+        let json = serde_json::to_string(tags)?;
+        let res = sqlx::query("UPDATE nodes SET tags = ? WHERE id = ?")
+            .bind(&json)
+            .bind(node_id)
+            .execute(&self.pool)
+            .await?;
+        if res.rows_affected() == 0 {
+            return Ok(None);
+        }
+        self.get_node_by_id(node_id).await
+    }
+
     pub async fn upsert_node(
         &self,
         machine_key: &str,
@@ -547,7 +567,7 @@ impl Database {
         let (ipv4, ipv6) = self.allocate_next_ips().await?;
         let now = Utc::now();
         let res = sqlx::query(
-            "INSERT INTO nodes (machine_key, node_key, disco_key, hostname, given_name, user_id, ipv4, ipv6, endpoints, os, services, ephemeral, expiry, last_seen, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '[]', '', '[]', ?, NULL, ?, ?)",
+            "INSERT INTO nodes (machine_key, node_key, disco_key, hostname, given_name, user_id, ipv4, ipv6, endpoints, os, services, tags, ephemeral, expiry, last_seen, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '[]', '', '[]', '[]', ?, NULL, ?, ?)",
         )
         .bind(machine_key)
         .bind(node_key)
@@ -576,6 +596,7 @@ impl Database {
             endpoints: "[]".to_string(),
             os: String::new(),
             services: "[]".to_string(),
+            tags: "[]".to_string(),
             ephemeral,
             expiry: None,
             last_seen: now,
@@ -675,7 +696,7 @@ impl Database {
         services_json: Option<&str>,
     ) -> Result<Option<Node>> {
         let Some(existing) = sqlx::query_as::<_, Node>(
-            "SELECT id, machine_key, node_key, disco_key, hostname, given_name, user_id, ipv4, ipv6, endpoints, os, services, ephemeral, expiry, last_seen, created_at FROM nodes WHERE id = ?",
+            "SELECT id, machine_key, node_key, disco_key, hostname, given_name, user_id, ipv4, ipv6, endpoints, os, services, tags, ephemeral, expiry, last_seen, created_at FROM nodes WHERE id = ?",
         )
         .bind(node_id)
         .fetch_optional(&self.pool)
