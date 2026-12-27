@@ -242,7 +242,7 @@
         <span class="badge">HuJSON ACL エンジン</span>
       </div>
       <h1>headscale-rs 技術仕様書・API リファレンス・運用ガイド</h1>
-      <p>Tailscale 互換セルフホスト型コントロールプレーン（<code>juanfont/headscale</code>）の純 Rust 実装です。セクションごとに分類した 9 タブ構成で、全体設計・処理フロー・Client API・管理 API/CLI・環境設定・実機検証・Caddy 連携・認証とセキュリティ設計・ライフサイクル/API認証/機能差分を網羅します。</p>
+      <p>Tailscale 互換セルフホスト型コントロールプレーン（<code>juanfont/headscale</code>）の純 Rust 実装です。セクションごとに分類した 10 タブ構成で、全体設計・処理フロー・Client API・管理 API/CLI・環境設定・実機検証・Caddy 連携・認証とセキュリティ設計・ライフサイクル/API認証/機能差分・接続トラブルシューティング事例を網羅します。</p>
     </header>
 
     <nav class="tab-bar" role="tablist" aria-label="ドキュメント分類タブ">
@@ -255,6 +255,7 @@
       <button class="tab-btn" role="tab" aria-selected="false" data-tab="caddy">7. Caddy 連携 &amp; Docker</button>
       <button class="tab-btn" role="tab" aria-selected="false" data-tab="auth">8. 認証・セキュリティ設計</button>
       <button class="tab-btn" role="tab" aria-selected="false" data-tab="lifecycle">9. ライフサイクル・API認証・機能差分</button>
+      <button class="tab-btn" role="tab" aria-selected="false" data-tab="troubleshoot">10. 接続トラブルシューティング事例</button>
     </nav>
 
     <!-- =================================================================== -->
@@ -1587,6 +1588,92 @@ cargo build --release # target/release/headscale-rs (16MB)</pre>
         </table>
       </section>
     </div>
+
+    <!-- =================================================================== -->
+    <!-- TAB 10: 接続トラブルシューティング事例                               -->
+    <!-- =================================================================== -->
+    <div id="tab-troubleshoot" class="tab-panel" role="tabpanel">
+      <section>
+        <h2>1. WSL（<code>mirrored</code>）経由で Windows RDP（<code>3389</code>）に繋がらない事例</h2>
+        <div class="callout">
+          <strong>現象:</strong> <code>pphome-pc</code>（Windows）から <code>jp-pf68mwca</code>（WSL 上の <code>tailscaled</code>）へ <code>Test-NetConnection 100.64.0.3 -Port 3389</code> を実行すると、<code>PingSucceeded: True (RTT 3ms)</code> なのに <code>TcpTestSucceeded: False</code> になる。
+        </div>
+        <p>Tailscale の IP 通信自体は直通していますが、WSL 内の <code>tailscale0</code>（<code>100.64.0.3</code>）へ届いた TCP <code>3389</code> が Windows 側 RDP リスナーへ渡らないことが原因です。その場合は WSL 内で <code>socat</code> を使って中継します。</p>
+        <div class="grid">
+          <div class="card">
+            <h3><code>socat</code> 中継コマンドの意味</h3>
+            <pre>socat TCP-LISTEN:3389,bind=100.64.0.3,fork,reuseaddr \
+  TCP:127.0.0.1:3389</pre>
+            <p>Tailscale IP（<code>100.64.0.3:3389</code>）に来た RDP 通信を、同じ PC 内の Windows 側 RDP（<code>127.0.0.1:3389</code>）へそのまま双方向転送します。</p>
+          </div>
+          <div class="card">
+            <h3><code>Address already in use</code> が出たら</h3>
+            <pre># 左側だけ別ポート（例: 3390）にずらす
+socat TCP-LISTEN:3390,bind=100.64.0.3,fork,reuseaddr \
+  TCP:127.0.0.1:3389
+# 接続側 mstsc: 100.64.0.3:3390</pre>
+            <p><code>mirrored</code> モードで <code>3389</code> がすでに共有占有されている場合に発生します。転送先（右側 <code>127.0.0.1:3389</code>）はそのままで問題ありません。</p>
+          </div>
+        </div>
+        <table>
+          <thead>
+            <tr><th>指定</th><th>意味</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><code>TCP-LISTEN:3389</code></td><td>TCP ポート <code>3389</code> で接続を待ち受ける（衝突時は <code>3390</code> 等へ変更）</td></tr>
+            <tr><td><code>bind=100.64.0.3</code></td><td>Tailscale IP 宛てだけを受ける（社内 LAN や外部へ余計な口を開けない）</td></tr>
+            <tr><td><code>fork</code></td><td>接続ごとに子プロセスを作って処理し、切断後も待ち受けを継続する</td></tr>
+            <tr><td><code>reuseaddr</code></td><td>停止直後の再起動で <code>Address already in use</code> になりにくくする</td></tr>
+            <tr><td><code>TCP:127.0.0.1:3389</code></td><td>受けた通信の転送先（同一マシン内の Windows 側 RDP）</td></tr>
+          </tbody>
+        </table>
+        <div class="info-box">
+          <strong><code>Connection reset by peer</code> の切り分け:</strong> <code>Test-NetConnection</code> は TCP 接続成功直後にすぐ切断するため、そのタイミングで <code>socat</code> に <code>read: Connection reset by peer</code> が 1 行出るのは正常です。そのまま <code>mstsc</code> で <code>100.64.0.3:3390</code> へ接続し、<code>mstsc</code> でも同じエラーが出る場合だけ <code>127.0.0.1:3389</code> の到達性（Windows FW / LAN IP 転送）を確認してください。
+        </div>
+      </section>
+
+      <section>
+        <h2>2. Taildrop（<code>tailscale file cp</code>）の段階別エラー</h2>
+        <table>
+          <thead>
+            <tr><th>エラーメッセージ</th><th>原因</th><th>対処 / 状況</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>missing required Taildrop capability</code></td>
+              <td>サーバーが <code>TailcfgNode.CapMap</code> に <code>https://tailscale.com/cap/file-sharing</code> を返していない</td>
+              <td><strong>修正済み:</strong> <code>src/ts2021.rs</code> で <code>Capabilities</code> / <code>CapMap</code> を付与</td>
+            </tr>
+            <tr>
+              <td><code>target is not advertising a file sharing API</code></td>
+              <td><code>Hostinfo.Services</code>（<code>peerapi4</code> / <code>peerapi6</code>）が DB 保存・再配信されていない</td>
+              <td><strong>修正済み:</strong> <code>nodes</code> テーブルへ <code>os</code> / <code>services</code> を永続化・再配信</td>
+            </tr>
+            <tr>
+              <td><code>peer is owned by a different user</code></td>
+              <td>Tailscale 標準仕様で Taildrop は同一ユーザー所有端末間のみに制限されている</td>
+              <td>同一ユーザーへ揃えるか、別ユーザー間は HTTP / SSH / SCP / SMB を使用</td>
+            </tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section>
+        <h2>3. 再ログイン時のユーザー切替・Embedded DERP 切替トラブル</h2>
+        <div class="grid">
+          <div class="card">
+            <h3><code>bob</code> で承認したのに <code>alice@</code> のまま</h3>
+            <p><strong>原因:</strong> <code>src/db.rs</code> の <code>upsert_node_with_options</code> において、既存ノード更新時の <code>UPDATE nodes</code> に <code>user_id = ?</code> が抜けていた。</p>
+            <p><strong>対処:</strong> <code>POST /api/v1/node/1/move</code> で即時移動し、<code>UPDATE nodes SET ..., user_id = ?</code> へ恒久修正済み（コミット <code>f241398</code>）。</p>
+          </div>
+          <div class="card">
+            <h3>Embedded DERP 切替時のハンドシェイク</h3>
+            <p><strong>注意点:</strong> <code>frameClientInfo</code> の NaCl <code>crypto_box</code> 復号と <code>frameServerInfo</code>（<code>0x03</code>）暗号化返送が未実装だと、実 Tailscale クライアントの DERP 接続が失敗する。</p>
+            <p><strong>対処:</strong> <code>crypto_box = "0.9"</code> で完全実装後に <code>derper.service</code> を停止し、<code>headscale-rs</code> 単体（<code>127.0.0.1:8085</code> TCP + <code>0.0.0.0:3478</code> UDP STUN）へ安全に切替済み。</p>
+          </div>
+        </div>
+      </section>
+    </div>
   </main>
 
   <script>
@@ -1601,7 +1688,8 @@ cargo build --release # target/release/headscale-rs (16MB)</pre>
         verify: document.getElementById('tab-verify'),
         caddy: document.getElementById('tab-caddy'),
         auth: document.getElementById('tab-auth'),
-        lifecycle: document.getElementById('tab-lifecycle')
+        lifecycle: document.getElementById('tab-lifecycle'),
+        troubleshoot: document.getElementById('tab-troubleshoot')
       };
       function activate(key) {
         buttons.forEach(btn => {
