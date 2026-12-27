@@ -16,7 +16,12 @@ use hyper_util::{
     service::TowerToHyperService,
 };
 use serde::{Deserialize, Serialize};
-use std::{collections::HashMap, io, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, HashMap},
+    io,
+    sync::Arc,
+    time::Duration,
+};
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 
@@ -30,6 +35,7 @@ use crate::{
 
 pub const UPGRADE_HEADER_VALUE: &str = "tailscale-control-protocol";
 pub const HANDSHAKE_HEADER_NAME: &str = "X-Tailscale-Handshake";
+const CAP_FILE_SHARING: &str = "https://tailscale.com/cap/file-sharing";
 
 #[derive(Clone)]
 struct NoiseSessionState {
@@ -46,14 +52,20 @@ struct Hostinfo {
     os: String,
     #[serde(rename = "RoutableIPs", default)]
     routable_ips: Vec<String>,
+    #[serde(rename = "Services", default)]
+    services: Vec<serde_json::Value>,
 }
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "PascalCase")]
 struct TailcfgHostinfo {
     hostname: String,
+    #[serde(rename = "OS", skip_serializing_if = "String::is_empty")]
+    os: String,
     #[serde(rename = "RoutableIPs", skip_serializing_if = "Vec::is_empty")]
     routable_ips: Vec<String>,
+    #[serde(rename = "Services", skip_serializing_if = "Vec::is_empty")]
+    services: Vec<serde_json::Value>,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -146,6 +158,14 @@ struct TailcfgNode {
     online: bool,
     machine_authorized: bool,
     computed_name: String,
+    #[serde(rename = "KeyExpiry", skip_serializing_if = "Option::is_none")]
+    key_expiry: Option<DateTime<Utc>>,
+    #[serde(rename = "Expired", skip_serializing_if = "is_false")]
+    expired: bool,
+    #[serde(rename = "Capabilities", skip_serializing_if = "Vec::is_empty")]
+    capabilities: Vec<String>,
+    #[serde(rename = "CapMap", skip_serializing_if = "BTreeMap::is_empty")]
+    cap_map: BTreeMap<String, Vec<serde_json::Value>>,
 }
 
 fn is_zero_u16(v: &u16) -> bool {
@@ -231,6 +251,7 @@ fn node_to_tailcfg(
     routes: &[&Route],
     base_domain: &str,
     home_derp: u16,
+    is_online: bool,
 ) -> TailcfgNode {
     let label = sanitize_dns_label(&node.given_name);
     let domain = base_domain.trim_end_matches('.');
@@ -255,6 +276,10 @@ fn node_to_tailcfg(
     }
 
     let endpoints: Vec<String> = serde_json::from_str(&node.endpoints).unwrap_or_default();
+    let services: Vec<serde_json::Value> = serde_json::from_str(&node.services).unwrap_or_default();
+    let capabilities = vec![CAP_FILE_SHARING.to_string()];
+    let mut cap_map = BTreeMap::new();
+    cap_map.insert(CAP_FILE_SHARING.to_string(), Vec::new());
 
     TailcfgNode {
         id: node.id,
@@ -272,13 +297,19 @@ fn node_to_tailcfg(
         primary_routes,
         hostinfo: TailcfgHostinfo {
             hostname: node.hostname.clone(),
+            os: node.os.clone(),
             routable_ips: advertised_routes,
+            services,
         },
         created: node.created_at,
         last_seen: node.last_seen,
-        online: true,
+        online: is_online,
         machine_authorized: true,
         computed_name: label,
+        key_expiry: node.expiry,
+        expired: node.expiry.is_some_and(|exp| exp <= Utc::now()),
+        capabilities,
+        cap_map,
     }
 }
 
@@ -320,17 +351,21 @@ async fn build_full_map_response(
         acl.compile_for_node(self_node, &all_nodes, &user_map)
     };
 
+    let online_snapshot = app.online_nodes.read().await;
     let empty_routes: Vec<&Route> = Vec::new();
     let self_routes = routes_by_node.get(&self_node.id).unwrap_or(&empty_routes);
-    let self_tailcfg = node_to_tailcfg(self_node, self_routes, base_domain, home_derp);
+    let self_online = online_snapshot.get(&self_node.id).copied().unwrap_or(0) > 0;
+    let self_tailcfg = node_to_tailcfg(self_node, self_routes, base_domain, home_derp, self_online);
     let peers: Vec<TailcfgNode> = all_nodes
         .iter()
         .filter(|n| n.id != self_node.id && allowed_peer_ids.contains(&n.id))
         .map(|n| {
             let nr = routes_by_node.get(&n.id).unwrap_or(&empty_routes);
-            node_to_tailcfg(n, nr, base_domain, home_derp)
+            let n_online = online_snapshot.get(&n.id).copied().unwrap_or(0) > 0;
+            node_to_tailcfg(n, nr, base_domain, home_derp, n_online)
         })
         .collect();
+    drop(online_snapshot);
 
     let mut seen_users = Vec::new();
     for uid in std::iter::once(self_node.user_id).chain(peers.iter().map(|p| p.user)) {
@@ -556,74 +591,88 @@ async fn register_handler(
         "[STEP 5/5] POST /machine/register received"
     );
 
-    if let Ok(Some(existing)) = session
-        .app
-        .db
-        .get_node_by_machine_key(&session.machine_key)
-        .await
-    {
-        match session
-            .app
-            .db
-            .upsert_node(
-                &session.machine_key,
-                &req.node_key,
-                &existing.disco_key,
-                hostname,
-                existing.user_id,
-            )
-            .await
-        {
-            Ok(node) => {
-                if let Some(hi) = req.hostinfo.as_ref() {
-                    let _ = session
-                        .app
-                        .db
-                        .sync_advertised_routes(node.id, &hi.routable_ips)
-                        .await;
-                }
-                tracing::info!(
-                    node_id = node.id,
-                    hostname = %node.hostname,
-                    ipv4 = %node.ipv4,
-                    "[STEP 5/5] POST /machine/register -> existing node authorized"
-                );
-                let user = session
-                    .app
-                    .db
-                    .get_user_by_id(node.user_id)
-                    .await
-                    .ok()
-                    .flatten();
-                let _ = session.app.map_updates_tx.send(());
-                return Json(authorized_register_response(
-                    &session.app.config.dns.base_domain,
-                    user.as_ref(),
-                    node.user_id,
-                ))
-                .into_response();
-            }
-            Err(err) => {
-                return (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(RegisterResponse {
-                        error: format!("database error: {err}"),
-                        ..Default::default()
-                    }),
-                )
-                    .into_response();
-            }
-        }
-    }
-
     let auth_key = req
         .auth
         .as_ref()
         .map(|a| a.auth_key.trim())
         .unwrap_or("");
+    let followup = req.followup.trim();
+
+    if auth_key.is_empty() && followup.is_empty() && !req.node_key.trim().is_empty() {
+        if let Ok(Some(existing)) = session
+            .app
+            .db
+            .get_node_by_machine_key(&session.machine_key)
+            .await
+        {
+            let is_expired = existing
+                .expiry
+                .is_some_and(|exp| exp <= chrono::Utc::now());
+            if existing.node_key == req.node_key && !is_expired {
+                match session
+                    .app
+                    .db
+                    .upsert_node_with_options(
+                        &session.machine_key,
+                        &req.node_key,
+                        &existing.disco_key,
+                        hostname,
+                        existing.user_id,
+                        existing.ephemeral,
+                    )
+                    .await
+                {
+                    Ok(node) => {
+                        if let Some(hi) = req.hostinfo.as_ref() {
+                            let _ = session
+                                .app
+                                .db
+                                .sync_advertised_routes(node.id, &hi.routable_ips)
+                                .await;
+                        }
+                        tracing::info!(
+                            node_id = node.id,
+                            hostname = %node.hostname,
+                            ipv4 = %node.ipv4,
+                            "[STEP 5/5] POST /machine/register -> existing node authorized (matching node_key)"
+                        );
+                        let user = session
+                            .app
+                            .db
+                            .get_user_by_id(node.user_id)
+                            .await
+                            .ok()
+                            .flatten();
+                        let _ = session.app.map_updates_tx.send(());
+                        return Json(authorized_register_response(
+                            &session.app.config.dns.base_domain,
+                            user.as_ref(),
+                            node.user_id,
+                        ))
+                        .into_response();
+                    }
+                    Err(err) => {
+                        return (
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            Json(RegisterResponse {
+                                error: format!("database error: {err}"),
+                                ..Default::default()
+                            }),
+                        )
+                            .into_response();
+                    }
+                }
+            } else {
+                tracing::warn!(
+                    node_id = existing.id,
+                    machine_key = %session.machine_key,
+                    "[STEP 5/5] POST /machine/register -> node_key changed; requiring re-authentication"
+                );
+            }
+        }
+    }
 
     if auth_key.is_empty() {
-        let followup = req.followup.trim();
         if !followup.is_empty() {
             let auth_id = followup.rsplit('/').next().unwrap_or(followup).trim();
             tracing::info!(
@@ -752,7 +801,14 @@ async fn register_handler(
     match session
         .app
         .db
-        .upsert_node(&session.machine_key, &req.node_key, "", hostname, pak.user_id)
+        .upsert_node_with_options(
+            &session.machine_key,
+            &req.node_key,
+            "",
+            hostname,
+            pak.user_id,
+            pak.ephemeral,
+        )
         .await
     {
         Ok(node) => {
@@ -866,6 +922,16 @@ async fn map_handler(
         .as_ref()
         .map(|h| h.hostname.as_str())
         .filter(|h| !h.is_empty());
+    let os_opt = req
+        .hostinfo
+        .as_ref()
+        .map(|h| h.os.as_str())
+        .filter(|o| !o.is_empty());
+    let services_json = req
+        .hostinfo
+        .as_ref()
+        .filter(|h| !h.services.is_empty())
+        .and_then(|h| serde_json::to_string(&h.services).ok());
     let endpoints_json = if !req.endpoints.is_empty() {
         serde_json::to_string(&req.endpoints).ok()
     } else {
@@ -889,6 +955,8 @@ async fn map_handler(
             },
             hostname_opt,
             endpoints_json.as_deref(),
+            os_opt,
+            services_json.as_deref(),
         )
         .await
     {
@@ -955,6 +1023,13 @@ async fn map_handler(
     let machine_key = session.machine_key.clone();
 
     tokio::spawn(async move {
+        let node_id = updated_node.id;
+        let is_ephemeral = updated_node.ephemeral;
+        let became_online = app.mark_node_online(node_id).await;
+        if became_online {
+            let _ = app.map_updates_tx.send(());
+        }
+
         let mut updates_rx = app.map_updates_tx.subscribe();
         let mut keepalive = tokio::time::interval(Duration::from_secs(50));
         keepalive.tick().await;
@@ -963,6 +1038,7 @@ async fn map_handler(
             Ok(r) => r,
             Err(err) => {
                 tracing::error!("initial map response error: {}", err);
+                app.mark_node_offline(node_id, is_ephemeral).await;
                 return;
             }
         };
@@ -977,11 +1053,13 @@ async fn map_handler(
         match encode_map_frame(&initial_resp, &compress) {
             Ok(frame) => {
                 if tx.send(Ok(frame)).await.is_err() {
+                    app.mark_node_offline(node_id, is_ephemeral).await;
                     return;
                 }
             }
             Err(err) => {
                 tracing::error!("initial map encode error: {}", err);
+                app.mark_node_offline(node_id, is_ephemeral).await;
                 return;
             }
         }
@@ -1019,6 +1097,7 @@ async fn map_handler(
                 }
             }
         }
+        app.mark_node_offline(node_id, is_ephemeral).await;
     });
 
     match Response::builder()

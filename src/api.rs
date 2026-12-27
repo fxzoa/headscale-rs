@@ -2,13 +2,19 @@ use axum::{
     Form, Json, Router,
     body::Body,
     extract::{Path, Query, State},
-    http::{Request, StatusCode},
+    http::{HeaderValue, Request, StatusCode, header},
     middleware::{self, Next},
     response::{Html, IntoResponse, Response},
-    routing::{get, post},
+    routing::{delete, get, post, put},
 };
+use blake2::{Blake2s256, Digest};
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use std::{sync::Arc, time::Instant};
+use std::{
+    collections::HashMap,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 use tokio::sync::{RwLock, broadcast};
 
 use crate::{
@@ -28,7 +34,73 @@ pub struct AppState {
     pub derp_map: Arc<RwLock<Option<serde_json::Value>>>,
     pub acl: Arc<RwLock<AclEngine>>,
     pub pending_auths: Arc<PendingAuthStore>,
+    pub online_nodes: Arc<RwLock<HashMap<i64, usize>>>,
     pub map_updates_tx: broadcast::Sender<()>,
+}
+
+impl AppState {
+    pub async fn mark_node_online(&self, node_id: i64) -> bool {
+        let mut guard = self.online_nodes.write().await;
+        let entry = guard.entry(node_id).or_insert(0);
+        let was_offline = *entry == 0;
+        *entry += 1;
+        was_offline
+    }
+
+    pub async fn mark_node_offline(&self, node_id: i64, is_ephemeral: bool) {
+        let became_offline = {
+            let mut guard = self.online_nodes.write().await;
+            if let Some(count) = guard.get_mut(&node_id) {
+                *count = count.saturating_sub(1);
+                if *count == 0 {
+                    guard.remove(&node_id);
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
+        };
+        if !became_offline {
+            return;
+        }
+        let _ = self.map_updates_tx.send(());
+        if is_ephemeral {
+            let db = self.db.clone();
+            let online_nodes = self.online_nodes.clone();
+            let tx = self.map_updates_tx.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(30)).await;
+                let still_offline = {
+                    let guard = online_nodes.read().await;
+                    guard.get(&node_id).copied().unwrap_or(0) == 0
+                };
+                if still_offline
+                    && let Ok(true) = db.delete_ephemeral_node(node_id).await
+                {
+                    tracing::info!(node_id, "auto-deleted offline ephemeral node");
+                    let _ = tx.send(());
+                }
+            });
+        }
+    }
+}
+
+pub fn hash_api_key(plaintext: &str) -> String {
+    let mut hasher = Blake2s256::new();
+    hasher.update(plaintext.as_bytes());
+    hex::encode(hasher.finalize())
+}
+
+pub fn generate_api_key_pair() -> (String, String, String) {
+    let mut raw = [0u8; 24];
+    rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut raw);
+    let hex_part = hex::encode(raw);
+    let prefix = format!("hskey-api-{}", &hex_part[..8]);
+    let plaintext = format!("hskey-api-{hex_part}");
+    let hash = hash_api_key(&plaintext);
+    (prefix, plaintext, hash)
 }
 
 #[derive(Deserialize)]
@@ -93,6 +165,34 @@ pub async fn log_request(layer: &'static str, req: Request<Body>, next: Next) ->
 }
 
 pub fn router(state: Arc<AppState>) -> Router {
+    let api_router = Router::new()
+        .route("/user", get(list_users).post(create_user))
+        .route(
+            "/user/{id}",
+            put(rename_user).patch(rename_user).delete(delete_user),
+        )
+        .route("/preauthkey", get(list_preauthkeys).post(create_preauthkey))
+        .route("/preauthkey/expire", post(expire_preauthkey))
+        .route("/apikey", get(list_api_keys).post(create_api_key))
+        .route("/apikey/expire", post(expire_api_key))
+        .route("/node", get(list_nodes).post(register_node))
+        .route("/node/{id}", delete(delete_node))
+        .route("/node/{id}/rename", post(rename_node))
+        .route("/node/{id}/move", post(move_node))
+        .route("/node/{id}/expire", post(expire_node))
+        .route("/node/{id}/routes/enable", post(enable_node_routes))
+        .route("/routes", get(list_routes))
+        .route("/routes/{id}/enable", post(enable_route))
+        .route("/routes/{id}/disable", post(disable_route))
+        .route("/derp", get(get_derp_map))
+        .route("/derp/reload", post(reload_derp_map))
+        .route("/policy", get(get_policy_summary))
+        .route("/policy/reload", post(reload_policy))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            require_api_key_if_enabled,
+        ));
+
     Router::new()
         .route("/health", get(health))
         .route("/key", get(get_server_key))
@@ -101,18 +201,47 @@ pub fn router(state: Arc<AppState>) -> Router {
             "/register/{auth_id}",
             get(web_register_page).post(web_register_approve),
         )
-        .route("/api/v1/user", get(list_users).post(create_user))
-        .route("/api/v1/node", get(list_nodes).post(register_node))
-        .route("/api/v1/node/{id}/routes/enable", post(enable_node_routes))
-        .route("/api/v1/routes", get(list_routes))
-        .route("/api/v1/routes/{id}/enable", post(enable_route))
-        .route("/api/v1/routes/{id}/disable", post(disable_route))
-        .route("/api/v1/derp", get(get_derp_map))
-        .route("/api/v1/derp/reload", post(reload_derp_map))
-        .route("/api/v1/policy", get(get_policy_summary))
-        .route("/api/v1/policy/reload", post(reload_policy))
+        .nest("/api/v1", api_router)
         .layer(middleware::from_fn(|req, next| log_request("http", req, next)))
         .with_state(state)
+}
+
+async fn require_api_key_if_enabled(
+    State(state): State<Arc<AppState>>,
+    req: Request<Body>,
+    next: Next,
+) -> Response {
+    if !state.config.api_auth.required {
+        return next.run(req).await;
+    }
+    let Some(token) = req
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.strip_prefix("Bearer ").or_else(|| s.strip_prefix("bearer ")))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "error": "missing bearer api key" })),
+        )
+            .into_response();
+    };
+    let hash = hash_api_key(token);
+    match state.db.validate_api_key_hash(&hash).await {
+        Ok(true) => next.run(req).await,
+        Ok(false) => (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "error": "invalid or expired api key" })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
 }
 
 async fn health(State(state): State<Arc<AppState>>) -> impl IntoResponse {
@@ -164,6 +293,29 @@ async fn create_user(
 async fn list_nodes(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     match state.db.list_nodes().await {
         Ok(nodes) => (StatusCode::OK, Json(serde_json::json!({ "nodes": nodes }))),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        ),
+    }
+}
+
+async fn delete_node(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+) -> impl IntoResponse {
+    match state.db.delete_node(id).await {
+        Ok(true) => {
+            let _ = state.map_updates_tx.send(());
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({ "deleted": true, "id": id })),
+            )
+        }
+        Ok(false) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "node not found" })),
+        ),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({ "error": e.to_string() })),
@@ -332,6 +484,8 @@ async fn enable_node_routes(
 #[derive(Deserialize)]
 struct WebApproveForm {
     user: String,
+    #[serde(default)]
+    admin_token: String,
 }
 
 fn html_escape(raw: &str) -> String {
@@ -342,33 +496,58 @@ fn html_escape(raw: &str) -> String {
         .replace('\'', "&#x27;")
 }
 
+/// Constant-time comparison of secrets via fixed-length BLAKE2s-256 digests so
+/// neither contents nor secret length leak through timing.
+pub(crate) fn constant_time_secret_eq(provided: &str, expected: &str) -> bool {
+    if provided.is_empty() || expected.is_empty() {
+        return false;
+    }
+    let a = Blake2s256::digest(provided.as_bytes());
+    let b = Blake2s256::digest(expected.as_bytes());
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0 && provided.len() == expected.len()
+}
+
+fn no_store_html(status: StatusCode, body: String) -> Response {
+    let mut resp = (status, Html(body)).into_response();
+    resp.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("no-store, no-cache, must-revalidate"),
+    );
+    resp
+}
+
+fn web_login_disabled_response() -> Response {
+    no_store_html(
+        StatusCode::FORBIDDEN,
+        "<!DOCTYPE html><html lang=\"ja\"><head><meta charset=\"UTF-8\"><title>headscale-rs Web ログイン無効</title></head><body style=\"font-family:'Segoe UI','Meiryo',sans-serif;background:#f8fafc;color:#0f172a;padding:24px\"><main style=\"max-width:600px;margin:24px auto;background:#fff;border:1px solid #e2e8f0;border-left:5px solid #b91c1c;border-radius:8px;padding:20px 24px\"><h1 style=\"margin-top:0;font-size:22px;color:#b91c1c\">Web ログイン承認は無効です</h1><p>セキュリティ保護のため、ブラウザからのノード承認は無効化されています。</p><p>管理者がサーバー側で Pre-Auth Key を発行し、端末側で <code>tailscale up --login-server=&lt;URL&gt; --authkey=&lt;KEY&gt;</code> を実行してください。</p></main></body></html>"
+            .to_string(),
+    )
+}
+
 async fn web_register_page(
     State(state): State<Arc<AppState>>,
     Path(auth_id): Path<String>,
-) -> impl IntoResponse {
+) -> Response {
+    if !state.config.web_login.is_active() {
+        return web_login_disabled_response();
+    }
+
     let Some(pending) = state.pending_auths.get(&auth_id).await else {
-        return (
+        return no_store_html(
             StatusCode::NOT_FOUND,
-            Html(
-                "<!DOCTYPE html><html lang=\"ja\"><head><meta charset=\"UTF-8\"><title>headscale-rs 認証</title></head><body style=\"font-family:sans-serif;padding:24px\"><h2>認証セッションが見つからないか期限切れです</h2><p>端末側で <code>tailscale up</code> を再実行してください。</p></body></html>"
-                    .to_string(),
-            ),
+            "<!DOCTYPE html><html lang=\"ja\"><head><meta charset=\"UTF-8\"><title>headscale-rs 認証</title></head><body style=\"font-family:sans-serif;padding:24px\"><h2>認証セッションが見つからないか期限切れです</h2><p>端末側で <code>tailscale up</code> を再実行してください。</p></body></html>"
+                .to_string(),
         );
     };
 
-    let users = state.db.list_users().await.unwrap_or_default();
-    let user_field = if users.is_empty() {
-        "<input type=\"text\" name=\"user\" placeholder=\"例: alice\" required style=\"padding:8px;width:100%;max-width:320px;border:1px solid #cbd5e1;border-radius:4px\">"
-            .to_string()
+    let user_note = if state.config.web_login.allow_user_creation {
+        "既存ユーザー名、または新規作成するユーザー名を入力してください。"
     } else {
-        let mut opts = String::new();
-        for u in &users {
-            let esc = html_escape(&u.name);
-            opts.push_str(&format!("<option value=\"{esc}\">{esc}</option>"));
-        }
-        format!(
-            "<select name=\"user\" style=\"padding:8px;width:100%;max-width:320px;border:1px solid #cbd5e1;border-radius:4px\">{opts}</select>"
-        )
+        "事前に登録済みの既存ユーザー名を入力してください（未登録ユーザーの自動作成は無効です）。"
     };
 
     let html = format!(
@@ -382,16 +561,23 @@ async fn web_register_page(
 <body style="font-family:'Segoe UI','Meiryo',sans-serif;background:#f8fafc;color:#0f172a;margin:0;padding:24px">
   <main style="max-width:600px;margin:24px auto;background:#fff;border:1px solid #e2e8f0;border-left:5px solid #0f766e;border-radius:8px;padding:20px 24px">
     <h1 style="margin-top:0;font-size:22px">headscale-rs 端末ログイン承認</h1>
-    <p>以下の Tailscale クライアントからのログイン要求を承認しますか？</p>
+    <p>以下の Tailscale クライアントからのログイン要求を承認するには、割り当てユーザー名と<strong>管理者承認トークン</strong>を入力してください。</p>
     <dl style="background:#f1f5f9;padding:12px 14px;border-radius:6px;font-family:monospace;font-size:13px;word-break:break-all">
       <dt style="font-weight:700">Hostname</dt><dd style="margin:0 0 8px 0">{hostname}</dd>
       <dt style="font-weight:700">Machine Key</dt><dd style="margin:0 0 8px 0">{mkey}</dd>
       <dt style="font-weight:700">Node Key</dt><dd style="margin:0">{nkey}</dd>
     </dl>
     <form method="POST" action="/register/{aid}" style="margin-top:16px">
-      <label style="display:block;font-weight:600;margin-bottom:6px">割り当てユーザー</label>
-      {user_field}
-      <div style="margin-top:16px">
+      <div style="margin-bottom:14px">
+        <label for="user" style="display:block;font-weight:600;margin-bottom:6px">割り当てユーザー</label>
+        <input id="user" type="text" name="user" autocomplete="username" placeholder="例: alice" required style="padding:8px;width:100%;max-width:360px;border:1px solid #cbd5e1;border-radius:4px;box-sizing:border-box">
+        <p style="margin:6px 0 0 0;font-size:12px;color:#475569">{user_note}</p>
+      </div>
+      <div style="margin-bottom:16px">
+        <label for="admin_token" style="display:block;font-weight:600;margin-bottom:6px">管理者承認トークン</label>
+        <input id="admin_token" type="password" name="admin_token" autocomplete="current-password" required style="padding:8px;width:100%;max-width:360px;border:1px solid #cbd5e1;border-radius:4px;box-sizing:border-box">
+      </div>
+      <div>
         <button type="submit" style="background:#0f766e;color:#fff;border:none;padding:10px 18px;border-radius:6px;font-size:15px;font-weight:600;cursor:pointer">この端末を承認してログイン完了</button>
       </div>
     </form>
@@ -402,47 +588,91 @@ async fn web_register_page(
         mkey = html_escape(&pending.machine_key),
         nkey = html_escape(&pending.node_key),
         aid = html_escape(&pending.auth_id),
-        user_field = user_field,
+        user_note = user_note,
     );
 
-    (StatusCode::OK, Html(html))
+    no_store_html(StatusCode::OK, html)
 }
 
 async fn web_register_approve(
     State(state): State<Arc<AppState>>,
     Path(auth_id): Path<String>,
     Form(form): Form<WebApproveForm>,
-) -> impl IntoResponse {
+) -> Response {
+    let Some(expected_token) = state
+        .config
+        .web_login
+        .effective_admin_token()
+        .filter(|_| state.config.web_login.enabled)
+    else {
+        return web_login_disabled_response();
+    };
+
+    if !constant_time_secret_eq(form.admin_token.trim(), &expected_token) {
+        tracing::warn!(
+            auth_id = %auth_id,
+            "rejected Web Login approval: invalid admin_token"
+        );
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        return no_store_html(
+            StatusCode::UNAUTHORIZED,
+            "<!DOCTYPE html><html lang=\"ja\"><head><meta charset=\"UTF-8\"><title>認証エラー</title></head><body style=\"font-family:'Segoe UI','Meiryo',sans-serif;padding:24px\"><h2 style=\"color:#b91c1c\">管理者承認トークンが正しくありません</h2><p>ブラウザの戻るボタンで戻り、正しい管理者承認トークンを入力してください。</p></body></html>"
+                .to_string(),
+        );
+    }
+
     let username = form.user.trim();
     if username.is_empty() {
-        return (
+        return no_store_html(
             StatusCode::BAD_REQUEST,
-            Html("<!DOCTYPE html><html lang=\"ja\"><body><h2>ユーザー名を指定してください</h2></body></html>".to_string()),
+            "<!DOCTYPE html><html lang=\"ja\"><body><h2>ユーザー名を指定してください</h2></body></html>"
+                .to_string(),
         );
     }
 
     let Some(pending) = state.pending_auths.get(&auth_id).await else {
-        return (
+        return no_store_html(
             StatusCode::NOT_FOUND,
-            Html("<!DOCTYPE html><html lang=\"ja\"><body><h2>認証セッションが見つからないか、すでに承認済みです</h2></body></html>".to_string()),
+            "<!DOCTYPE html><html lang=\"ja\"><body><h2>認証セッションが見つからないか、すでに承認済みです</h2></body></html>"
+                .to_string(),
         );
     };
 
     let user = match state.db.get_user_by_name(username).await {
         Ok(Some(u)) => u,
-        Ok(None) => match state.db.create_user(username).await {
-            Ok(u) => u,
-            Err(err) => {
-                return (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Html(format!("<h2>ユーザー作成に失敗しました: {}</h2>", html_escape(&err.to_string()))),
-                );
+        Ok(None) if state.config.web_login.allow_user_creation => {
+            match state.db.create_user(username).await {
+                Ok(u) => u,
+                Err(err) => {
+                    return no_store_html(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        format!(
+                            "<h2>ユーザー作成に失敗しました: {}</h2>",
+                            html_escape(&err.to_string())
+                        ),
+                    );
+                }
             }
-        },
+        }
+        Ok(None) => {
+            tracing::warn!(
+                auth_id = %auth_id,
+                requested_user = %username,
+                "rejected Web Login approval: unknown user and allow_user_creation=false"
+            );
+            return no_store_html(
+                StatusCode::BAD_REQUEST,
+                format!(
+                    "<!DOCTYPE html><html lang=\"ja\"><head><meta charset=\"UTF-8\"><title>ユーザー未登録</title></head><body style=\"font-family:'Segoe UI','Meiryo',sans-serif;padding:24px\"><h2>ユーザー <code>{}</code> は登録されていません</h2><p>先にサーバー側で <code>headscale-rs users create {}</code> を実行してから再承認してください。</p></body></html>",
+                    html_escape(username),
+                    html_escape(username),
+                ),
+            );
+        }
         Err(err) => {
-            return (
+            return no_store_html(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                Html(format!("<h2>DB エラー: {}</h2>", html_escape(&err.to_string()))),
+                format!("<h2>DB エラー: {}</h2>", html_escape(&err.to_string())),
             );
         }
     };
@@ -461,9 +691,12 @@ async fn web_register_approve(
     {
         Ok(n) => n,
         Err(err) => {
-            return (
+            return no_store_html(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                Html(format!("<h2>ノード登録に失敗しました: {}</h2>", html_escape(&err.to_string()))),
+                format!(
+                    "<h2>ノード登録に失敗しました: {}</h2>",
+                    html_escape(&err.to_string())
+                ),
             );
         }
     };
@@ -508,5 +741,308 @@ async fn web_register_approve(
         ipv4 = html_escape(&node.ipv4),
         ipv6 = html_escape(&node.ipv6),
     );
-    (StatusCode::OK, Html(html))
+    no_store_html(StatusCode::OK, html)
+}
+
+#[derive(Deserialize)]
+pub struct RenameRequest {
+    pub name: String,
+}
+
+#[derive(Deserialize)]
+pub struct MoveNodeRequest {
+    pub user: String,
+}
+
+#[derive(Deserialize, Default)]
+pub struct ExpiryRequest {
+    #[serde(default)]
+    pub expiration: Option<DateTime<Utc>>,
+}
+
+#[derive(Deserialize)]
+pub struct CreatePreAuthKeyRequest {
+    pub user: String,
+    #[serde(default)]
+    pub reusable: bool,
+    #[serde(default)]
+    pub ephemeral: bool,
+    #[serde(default)]
+    pub expiration: Option<DateTime<Utc>>,
+}
+
+#[derive(Deserialize)]
+pub struct PreAuthExpireRequest {
+    pub key: String,
+}
+
+#[derive(Deserialize)]
+pub struct PreAuthListQuery {
+    pub user: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct ApiKeyExpireRequest {
+    pub prefix: String,
+}
+
+async fn rename_user(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+    Json(req): Json<RenameRequest>,
+) -> impl IntoResponse {
+    match state.db.rename_user(id, &req.name).await {
+        Ok(Some(user)) => {
+            let _ = state.map_updates_tx.send(());
+            (StatusCode::OK, Json(serde_json::json!({ "user": user })))
+        }
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "user not found" })),
+        ),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        ),
+    }
+}
+
+async fn delete_user(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+) -> impl IntoResponse {
+    match state.db.delete_user(id).await {
+        Ok(true) => (
+            StatusCode::OK,
+            Json(serde_json::json!({ "deleted": true, "id": id })),
+        ),
+        Ok(false) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "user not found" })),
+        ),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        ),
+    }
+}
+
+async fn list_preauthkeys(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<PreAuthListQuery>,
+) -> impl IntoResponse {
+    let user_id = if let Some(ref uname) = q.user {
+        match state.db.get_user_by_name(uname).await {
+            Ok(Some(u)) => Some(u.id),
+            Ok(None) => {
+                return (
+                    StatusCode::NOT_FOUND,
+                    Json(serde_json::json!({ "error": "user not found" })),
+                );
+            }
+            Err(e) => {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(serde_json::json!({ "error": e.to_string() })),
+                );
+            }
+        }
+    } else {
+        None
+    };
+    match state.db.list_preauth_keys(user_id).await {
+        Ok(keys) => (
+            StatusCode::OK,
+            Json(serde_json::json!({ "preAuthKeys": keys })),
+        ),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        ),
+    }
+}
+
+async fn create_preauthkey(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<CreatePreAuthKeyRequest>,
+) -> impl IntoResponse {
+    let user = match state.db.get_user_by_name(&req.user).await {
+        Ok(Some(u)) => u,
+        Ok(None) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(serde_json::json!({ "error": "user not found" })),
+            );
+        }
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": e.to_string() })),
+            );
+        }
+    };
+    let mut raw = [0u8; 24];
+    rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut raw);
+    let key = format!("hskey-auth-{}", hex::encode(raw));
+    match state
+        .db
+        .create_preauth_key(user.id, &key, req.reusable, req.ephemeral, req.expiration)
+        .await
+    {
+        Ok(pak) => (
+            StatusCode::CREATED,
+            Json(serde_json::json!({ "preAuthKey": pak })),
+        ),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        ),
+    }
+}
+
+async fn expire_preauthkey(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<PreAuthExpireRequest>,
+) -> impl IntoResponse {
+    match state.db.expire_preauth_key(&req.key).await {
+        Ok(Some(pak)) => (
+            StatusCode::OK,
+            Json(serde_json::json!({ "preAuthKey": pak })),
+        ),
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "preauth key not found" })),
+        ),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        ),
+    }
+}
+
+async fn rename_node(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+    Json(req): Json<RenameRequest>,
+) -> impl IntoResponse {
+    match state.db.rename_node(id, &req.name).await {
+        Ok(Some(node)) => {
+            let _ = state.map_updates_tx.send(());
+            (StatusCode::OK, Json(serde_json::json!({ "node": node })))
+        }
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "node not found" })),
+        ),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        ),
+    }
+}
+
+async fn move_node(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+    Json(req): Json<MoveNodeRequest>,
+) -> impl IntoResponse {
+    let user = match state.db.get_user_by_name(&req.user).await {
+        Ok(Some(u)) => u,
+        Ok(None) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(serde_json::json!({ "error": "target user not found" })),
+            );
+        }
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": e.to_string() })),
+            );
+        }
+    };
+    match state.db.move_node(id, user.id).await {
+        Ok(Some(node)) => {
+            let _ = state.map_updates_tx.send(());
+            (StatusCode::OK, Json(serde_json::json!({ "node": node })))
+        }
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "node not found" })),
+        ),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        ),
+    }
+}
+
+async fn expire_node(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+    req: Option<Json<ExpiryRequest>>,
+) -> impl IntoResponse {
+    let exp = req.and_then(|Json(r)| r.expiration).unwrap_or_else(Utc::now);
+    match state.db.set_node_expiry(id, Some(exp)).await {
+        Ok(Some(node)) => {
+            let _ = state.map_updates_tx.send(());
+            (StatusCode::OK, Json(serde_json::json!({ "node": node })))
+        }
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "node not found" })),
+        ),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        ),
+    }
+}
+
+async fn list_api_keys(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    match state.db.list_api_keys().await {
+        Ok(keys) => (
+            StatusCode::OK,
+            Json(serde_json::json!({ "apiKeys": keys })),
+        ),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        ),
+    }
+}
+
+async fn create_api_key(
+    State(state): State<Arc<AppState>>,
+    req: Option<Json<ExpiryRequest>>,
+) -> impl IntoResponse {
+    let expiration = req.and_then(|Json(r)| r.expiration);
+    let (prefix, plaintext, hash) = generate_api_key_pair();
+    match state.db.create_api_key(&prefix, &hash, expiration).await {
+        Ok(ak) => (
+            StatusCode::CREATED,
+            Json(serde_json::json!({ "apiKey": plaintext, "meta": ak })),
+        ),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        ),
+    }
+}
+
+async fn expire_api_key(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<ApiKeyExpireRequest>,
+) -> impl IntoResponse {
+    match state.db.expire_api_key(&req.prefix).await {
+        Ok(Some(ak)) => (StatusCode::OK, Json(serde_json::json!({ "apiKey": ak }))),
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "api key not found" })),
+        ),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        ),
+    }
 }

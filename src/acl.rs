@@ -530,6 +530,10 @@ mod tests {
             ipv4: ipv4.to_string(),
             ipv6: ipv6.to_string(),
             endpoints: "[]".to_string(),
+            os: String::new(),
+            services: "[]".to_string(),
+            ephemeral: false,
+            expiry: None,
             last_seen: now,
             created_at: now,
         }

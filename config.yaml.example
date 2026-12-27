@@ -18,3 +18,9 @@ derp:
   paths: []
   auto_update_enabled: true
   update_frequency_secs: 86400
+web_login:
+  # Fail-closed by default: set enabled: true AND configure admin_token (or HEADSCALE_WEB_ADMIN_TOKEN env)
+  enabled: false
+  # admin_token: "replace-with-strong-random-token"
+  # Disallow auto-creating unknown users from /register/{auth_id}
+  allow_user_creation: false

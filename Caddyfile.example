@@ -33,7 +33,18 @@
             }
         }
 
-        # TS2021 (/key, /ts2021 Upgrade, /register/*, /health)
+        # Protect /register/* Web Login approval with Basic Auth (generate hash via `caddy hash-password`)
+        @web_register path /register/*
+        handle @web_register {
+            basic_auth {
+                admin <BCRYPT_HASH_FROM_CADDY_HASH_PASSWORD>
+            }
+            reverse_proxy 127.0.0.1:8085 {
+                flush_interval -1
+            }
+        }
+
+        # TS2021 (/key, /ts2021 Upgrade, /health)
         reverse_proxy 127.0.0.1:8085 {
             flush_interval -1
         }

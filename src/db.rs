@@ -34,7 +34,21 @@ pub struct Node {
     pub ipv4: String,
     pub ipv6: String,
     pub endpoints: String,
+    pub os: String,
+    pub services: String,
+    pub ephemeral: bool,
+    pub expiry: Option<DateTime<Utc>>,
     pub last_seen: DateTime<Utc>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+pub struct ApiKey {
+    pub id: i64,
+    pub prefix: String,
+    #[serde(skip_serializing)]
+    pub hash: String,
+    pub expiration: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
 }
 
@@ -100,9 +114,20 @@ impl Database {
                 ipv4 TEXT NOT NULL UNIQUE,
                 ipv6 TEXT NOT NULL UNIQUE,
                 endpoints TEXT NOT NULL DEFAULT '[]',
+                os TEXT NOT NULL DEFAULT '',
+                services TEXT NOT NULL DEFAULT '[]',
+                ephemeral INTEGER NOT NULL DEFAULT 0,
+                expiry TEXT,
                 last_seen TEXT NOT NULL,
                 created_at TEXT NOT NULL,
                 FOREIGN KEY(user_id) REFERENCES users(id)
+            );
+            CREATE TABLE IF NOT EXISTS api_keys (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                prefix TEXT NOT NULL UNIQUE,
+                hash TEXT NOT NULL,
+                expiration TEXT,
+                created_at TEXT NOT NULL
             );
             CREATE TABLE IF NOT EXISTS routes (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -118,6 +143,30 @@ impl Database {
         )
         .execute(&self.pool)
         .await?;
+
+        let existing_cols: Vec<String> = sqlx::query_scalar("SELECT name FROM pragma_table_info('nodes')")
+            .fetch_all(&self.pool)
+            .await?;
+        if !existing_cols.iter().any(|c| c == "os") {
+            sqlx::query("ALTER TABLE nodes ADD COLUMN os TEXT NOT NULL DEFAULT ''")
+                .execute(&self.pool)
+                .await?;
+        }
+        if !existing_cols.iter().any(|c| c == "services") {
+            sqlx::query("ALTER TABLE nodes ADD COLUMN services TEXT NOT NULL DEFAULT '[]'")
+                .execute(&self.pool)
+                .await?;
+        }
+        if !existing_cols.iter().any(|c| c == "ephemeral") {
+            sqlx::query("ALTER TABLE nodes ADD COLUMN ephemeral INTEGER NOT NULL DEFAULT 0")
+                .execute(&self.pool)
+                .await?;
+        }
+        if !existing_cols.iter().any(|c| c == "expiry") {
+            sqlx::query("ALTER TABLE nodes ADD COLUMN expiry TEXT")
+                .execute(&self.pool)
+                .await?;
+        }
         Ok(())
     }
 
@@ -158,21 +207,63 @@ impl Database {
         Ok(row)
     }
 
+    pub async fn rename_user(&self, id: i64, new_name: &str) -> Result<Option<User>> {
+        let trimmed = new_name.trim();
+        if trimmed.is_empty() {
+            anyhow::bail!("user name cannot be empty");
+        }
+        let res = sqlx::query("UPDATE users SET name = ? WHERE id = ?")
+            .bind(trimmed)
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        if res.rows_affected() == 0 {
+            return Ok(None);
+        }
+        self.get_user_by_id(id).await
+    }
+
+    pub async fn delete_user(&self, id: i64) -> Result<bool> {
+        let node_count: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM nodes WHERE user_id = ?")
+            .bind(id)
+            .fetch_one(&self.pool)
+            .await?;
+        if node_count.0 > 0 {
+            anyhow::bail!(
+                "cannot delete user id={id}: user still has {} node(s)",
+                node_count.0
+            );
+        }
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("DELETE FROM pre_auth_keys WHERE user_id = ?")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        let res = sqlx::query("DELETE FROM users WHERE id = ?")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(res.rows_affected() > 0)
+    }
+
     pub async fn create_preauth_key(
         &self,
         user_id: i64,
         key: &str,
         reusable: bool,
         ephemeral: bool,
+        expiration: Option<DateTime<Utc>>,
     ) -> Result<PreAuthKey> {
         let now = Utc::now();
         let res = sqlx::query(
-            "INSERT INTO pre_auth_keys (key, user_id, reusable, ephemeral, used, created_at) VALUES (?, ?, ?, ?, 0, ?)",
+            "INSERT INTO pre_auth_keys (key, user_id, reusable, ephemeral, used, expiration, created_at) VALUES (?, ?, ?, ?, 0, ?, ?)",
         )
         .bind(key)
         .bind(user_id)
         .bind(reusable)
         .bind(ephemeral)
+        .bind(expiration)
         .bind(now)
         .execute(&self.pool)
         .await?;
@@ -183,9 +274,58 @@ impl Database {
             reusable,
             ephemeral,
             used: false,
-            expiration: None,
+            expiration,
             created_at: now,
         })
+    }
+
+    pub async fn list_preauth_keys(&self, user_id: Option<i64>) -> Result<Vec<PreAuthKey>> {
+        let rows = if let Some(uid) = user_id {
+            sqlx::query_as::<_, PreAuthKey>(
+                "SELECT id, key, user_id, reusable, ephemeral, used, expiration, created_at FROM pre_auth_keys WHERE user_id = ? ORDER BY id",
+            )
+            .bind(uid)
+            .fetch_all(&self.pool)
+            .await?
+        } else {
+            sqlx::query_as::<_, PreAuthKey>(
+                "SELECT id, key, user_id, reusable, ephemeral, used, expiration, created_at FROM pre_auth_keys ORDER BY id",
+            )
+            .fetch_all(&self.pool)
+            .await?
+        };
+        Ok(rows)
+    }
+
+    pub async fn expire_preauth_key(&self, id_or_key: &str) -> Result<Option<PreAuthKey>> {
+        let now = Utc::now();
+        let existing = if let Ok(id) = id_or_key.parse::<i64>() {
+            sqlx::query_as::<_, PreAuthKey>(
+                "SELECT id, key, user_id, reusable, ephemeral, used, expiration, created_at FROM pre_auth_keys WHERE id = ?",
+            )
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await?
+        } else {
+            sqlx::query_as::<_, PreAuthKey>(
+                "SELECT id, key, user_id, reusable, ephemeral, used, expiration, created_at FROM pre_auth_keys WHERE key = ?",
+            )
+            .bind(id_or_key)
+            .fetch_optional(&self.pool)
+            .await?
+        };
+        let Some(pak) = existing else {
+            return Ok(None);
+        };
+        sqlx::query("UPDATE pre_auth_keys SET expiration = ? WHERE id = ?")
+            .bind(now)
+            .bind(pak.id)
+            .execute(&self.pool)
+            .await?;
+        Ok(Some(PreAuthKey {
+            expiration: Some(now),
+            ..pak
+        }))
     }
 
     pub async fn validate_and_consume_preauth_key(&self, key: &str) -> Result<Option<PreAuthKey>> {
@@ -219,16 +359,26 @@ impl Database {
 
     pub async fn list_nodes(&self) -> Result<Vec<Node>> {
         let rows = sqlx::query_as::<_, Node>(
-            "SELECT id, machine_key, node_key, disco_key, hostname, given_name, user_id, ipv4, ipv6, endpoints, last_seen, created_at FROM nodes ORDER BY id",
+            "SELECT id, machine_key, node_key, disco_key, hostname, given_name, user_id, ipv4, ipv6, endpoints, os, services, ephemeral, expiry, last_seen, created_at FROM nodes ORDER BY id",
         )
         .fetch_all(&self.pool)
         .await?;
         Ok(rows)
     }
 
+    pub async fn get_node_by_id(&self, node_id: i64) -> Result<Option<Node>> {
+        let row = sqlx::query_as::<_, Node>(
+            "SELECT id, machine_key, node_key, disco_key, hostname, given_name, user_id, ipv4, ipv6, endpoints, os, services, ephemeral, expiry, last_seen, created_at FROM nodes WHERE id = ?",
+        )
+        .bind(node_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row)
+    }
+
     pub async fn get_node_by_machine_key(&self, machine_key: &str) -> Result<Option<Node>> {
         let row = sqlx::query_as::<_, Node>(
-            "SELECT id, machine_key, node_key, disco_key, hostname, given_name, user_id, ipv4, ipv6, endpoints, last_seen, created_at FROM nodes WHERE machine_key = ?",
+            "SELECT id, machine_key, node_key, disco_key, hostname, given_name, user_id, ipv4, ipv6, endpoints, os, services, ephemeral, expiry, last_seen, created_at FROM nodes WHERE machine_key = ?",
         )
         .bind(machine_key)
         .fetch_optional(&self.pool)
@@ -237,15 +387,83 @@ impl Database {
     }
 
     pub async fn allocate_next_ips(&self) -> Result<(String, String)> {
-        let count: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM nodes")
+        let max_id: (i64,) = sqlx::query_as("SELECT COALESCE(MAX(id), 0) FROM nodes")
             .fetch_one(&self.pool)
             .await?;
-        let offset = count.0 + 1;
+        let offset = max_id.0 + 1;
         let third = (offset / 254) % 255;
         let fourth = (offset % 254) + 1;
         let ipv4 = format!("100.64.{third}.{fourth}");
         let ipv6 = format!("fd7a:115c:a1e0::{offset:x}");
         Ok((ipv4, ipv6))
+    }
+
+    pub async fn delete_node(&self, node_id: i64) -> Result<bool> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("DELETE FROM routes WHERE node_id = ?")
+            .bind(node_id)
+            .execute(&mut *tx)
+            .await?;
+        let res = sqlx::query("DELETE FROM nodes WHERE id = ?")
+            .bind(node_id)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    pub async fn delete_ephemeral_node(&self, node_id: i64) -> Result<bool> {
+        let Some(node) = self.get_node_by_id(node_id).await? else {
+            return Ok(false);
+        };
+        if !node.ephemeral {
+            return Ok(false);
+        }
+        self.delete_node(node_id).await
+    }
+
+    pub async fn rename_node(&self, node_id: i64, new_name: &str) -> Result<Option<Node>> {
+        let trimmed = new_name.trim();
+        if trimmed.is_empty() {
+            anyhow::bail!("node name cannot be empty");
+        }
+        let res = sqlx::query("UPDATE nodes SET given_name = ? WHERE id = ?")
+            .bind(trimmed)
+            .bind(node_id)
+            .execute(&self.pool)
+            .await?;
+        if res.rows_affected() == 0 {
+            return Ok(None);
+        }
+        self.get_node_by_id(node_id).await
+    }
+
+    pub async fn move_node(&self, node_id: i64, new_user_id: i64) -> Result<Option<Node>> {
+        let res = sqlx::query("UPDATE nodes SET user_id = ? WHERE id = ?")
+            .bind(new_user_id)
+            .bind(node_id)
+            .execute(&self.pool)
+            .await?;
+        if res.rows_affected() == 0 {
+            return Ok(None);
+        }
+        self.get_node_by_id(node_id).await
+    }
+
+    pub async fn set_node_expiry(
+        &self,
+        node_id: i64,
+        expiry: Option<DateTime<Utc>>,
+    ) -> Result<Option<Node>> {
+        let res = sqlx::query("UPDATE nodes SET expiry = ? WHERE id = ?")
+            .bind(expiry)
+            .bind(node_id)
+            .execute(&self.pool)
+            .await?;
+        if res.rows_affected() == 0 {
+            return Ok(None);
+        }
+        self.get_node_by_id(node_id).await
     }
 
     pub async fn upsert_node(
@@ -256,6 +474,19 @@ impl Database {
         hostname: &str,
         user_id: i64,
     ) -> Result<Node> {
+        self.upsert_node_with_options(machine_key, node_key, disco_key, hostname, user_id, false)
+            .await
+    }
+
+    pub async fn upsert_node_with_options(
+        &self,
+        machine_key: &str,
+        node_key: &str,
+        disco_key: &str,
+        hostname: &str,
+        user_id: i64,
+        ephemeral: bool,
+    ) -> Result<Node> {
         let clean_hostname = if hostname.trim().is_empty() {
             "node"
         } else {
@@ -265,12 +496,13 @@ impl Database {
         if let Some(existing) = self.get_node_by_machine_key(machine_key).await? {
             let now = Utc::now();
             sqlx::query(
-                "UPDATE nodes SET node_key = ?, disco_key = CASE WHEN ? != '' THEN ? ELSE disco_key END, hostname = ?, last_seen = ? WHERE id = ?",
+                "UPDATE nodes SET node_key = ?, disco_key = CASE WHEN ? != '' THEN ? ELSE disco_key END, hostname = ?, ephemeral = ?, expiry = NULL, last_seen = ? WHERE id = ?",
             )
             .bind(node_key)
             .bind(disco_key)
             .bind(disco_key)
             .bind(clean_hostname)
+            .bind(ephemeral)
             .bind(now)
             .bind(existing.id)
             .execute(&self.pool)
@@ -283,6 +515,8 @@ impl Database {
                     disco_key.to_string()
                 },
                 hostname: clean_hostname.to_string(),
+                ephemeral,
+                expiry: None,
                 last_seen: now,
                 ..existing
             });
@@ -291,7 +525,7 @@ impl Database {
         let (ipv4, ipv6) = self.allocate_next_ips().await?;
         let now = Utc::now();
         let res = sqlx::query(
-            "INSERT INTO nodes (machine_key, node_key, disco_key, hostname, given_name, user_id, ipv4, ipv6, endpoints, last_seen, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?)",
+            "INSERT INTO nodes (machine_key, node_key, disco_key, hostname, given_name, user_id, ipv4, ipv6, endpoints, os, services, ephemeral, expiry, last_seen, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '[]', '', '[]', ?, NULL, ?, ?)",
         )
         .bind(machine_key)
         .bind(node_key)
@@ -301,6 +535,7 @@ impl Database {
         .bind(user_id)
         .bind(&ipv4)
         .bind(&ipv6)
+        .bind(ephemeral)
         .bind(now)
         .bind(now)
         .execute(&self.pool)
@@ -317,9 +552,94 @@ impl Database {
             ipv4,
             ipv6,
             endpoints: "[]".to_string(),
+            os: String::new(),
+            services: "[]".to_string(),
+            ephemeral,
+            expiry: None,
             last_seen: now,
             created_at: now,
         })
+    }
+
+    pub async fn create_api_key(
+        &self,
+        prefix: &str,
+        hash: &str,
+        expiration: Option<DateTime<Utc>>,
+    ) -> Result<ApiKey> {
+        let now = Utc::now();
+        let res = sqlx::query(
+            "INSERT INTO api_keys (prefix, hash, expiration, created_at) VALUES (?, ?, ?, ?)",
+        )
+        .bind(prefix)
+        .bind(hash)
+        .bind(expiration)
+        .bind(now)
+        .execute(&self.pool)
+        .await?;
+        Ok(ApiKey {
+            id: res.last_insert_rowid(),
+            prefix: prefix.to_string(),
+            hash: hash.to_string(),
+            expiration,
+            created_at: now,
+        })
+    }
+
+    pub async fn list_api_keys(&self) -> Result<Vec<ApiKey>> {
+        let rows = sqlx::query_as::<_, ApiKey>(
+            "SELECT id, prefix, hash, expiration, created_at FROM api_keys ORDER BY id",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows)
+    }
+
+    pub async fn expire_api_key(&self, id_or_prefix: &str) -> Result<Option<ApiKey>> {
+        let now = Utc::now();
+        let existing = if let Ok(id) = id_or_prefix.parse::<i64>() {
+            sqlx::query_as::<_, ApiKey>(
+                "SELECT id, prefix, hash, expiration, created_at FROM api_keys WHERE id = ?",
+            )
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await?
+        } else {
+            sqlx::query_as::<_, ApiKey>(
+                "SELECT id, prefix, hash, expiration, created_at FROM api_keys WHERE prefix = ?",
+            )
+            .bind(id_or_prefix)
+            .fetch_optional(&self.pool)
+            .await?
+        };
+        let Some(ak) = existing else {
+            return Ok(None);
+        };
+        sqlx::query("UPDATE api_keys SET expiration = ? WHERE id = ?")
+            .bind(now)
+            .bind(ak.id)
+            .execute(&self.pool)
+            .await?;
+        Ok(Some(ApiKey {
+            expiration: Some(now),
+            ..ak
+        }))
+    }
+
+    pub async fn validate_api_key_hash(&self, hash_hex: &str) -> Result<bool> {
+        let rows = self.list_api_keys().await?;
+        let now = Utc::now();
+        for ak in rows {
+            if let Some(exp) = ak.expiration
+                && exp <= now
+            {
+                continue;
+            }
+            if ak.hash == hash_hex {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     pub async fn update_node_runtime(
@@ -329,9 +649,11 @@ impl Database {
         disco_key: Option<&str>,
         hostname: Option<&str>,
         endpoints_json: Option<&str>,
+        os: Option<&str>,
+        services_json: Option<&str>,
     ) -> Result<Option<Node>> {
         let Some(existing) = sqlx::query_as::<_, Node>(
-            "SELECT id, machine_key, node_key, disco_key, hostname, given_name, user_id, ipv4, ipv6, endpoints, last_seen, created_at FROM nodes WHERE id = ?",
+            "SELECT id, machine_key, node_key, disco_key, hostname, given_name, user_id, ipv4, ipv6, endpoints, os, services, ephemeral, expiry, last_seen, created_at FROM nodes WHERE id = ?",
         )
         .bind(node_id)
         .fetch_optional(&self.pool)
@@ -344,15 +666,19 @@ impl Database {
         let new_disco_key = disco_key.filter(|s| !s.is_empty()).unwrap_or(&existing.disco_key);
         let new_hostname = hostname.filter(|s| !s.is_empty()).unwrap_or(&existing.hostname);
         let new_endpoints = endpoints_json.unwrap_or(&existing.endpoints);
+        let new_os = os.filter(|s| !s.is_empty()).unwrap_or(&existing.os);
+        let new_services = services_json.unwrap_or(&existing.services);
         let now = Utc::now();
 
         sqlx::query(
-            "UPDATE nodes SET node_key = ?, disco_key = ?, hostname = ?, endpoints = ?, last_seen = ? WHERE id = ?",
+            "UPDATE nodes SET node_key = ?, disco_key = ?, hostname = ?, endpoints = ?, os = ?, services = ?, last_seen = ? WHERE id = ?",
         )
         .bind(new_node_key)
         .bind(new_disco_key)
         .bind(new_hostname)
         .bind(new_endpoints)
+        .bind(new_os)
+        .bind(new_services)
         .bind(now)
         .bind(node_id)
         .execute(&self.pool)
@@ -363,6 +689,8 @@ impl Database {
             disco_key: new_disco_key.to_string(),
             hostname: new_hostname.to_string(),
             endpoints: new_endpoints.to_string(),
+            os: new_os.to_string(),
+            services: new_services.to_string(),
             last_seen: now,
             ..existing
         }))

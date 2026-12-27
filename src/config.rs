@@ -16,6 +16,51 @@ pub struct Config {
     pub dns: DnsConfig,
     #[serde(default)]
     pub derp: DerpConfig,
+    #[serde(default)]
+    pub web_login: WebLoginConfig,
+    #[serde(default)]
+    pub api_auth: ApiAuthConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ApiAuthConfig {
+    /// When true, /api/v1/* requires a valid Bearer API key created via `apikeys create`.
+    /// Default false preserves backward compatibility for localhost/Caddy IP-restricted setups.
+    #[serde(default)]
+    pub required: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct WebLoginConfig {
+    /// Disabled by default (fail-closed). Must be explicitly enabled with an admin token.
+    #[serde(default)]
+    pub enabled: bool,
+    /// Admin approval token for /register/{auth_id}. Can be overridden via HEADSCALE_WEB_ADMIN_TOKEN.
+    #[serde(default)]
+    pub admin_token: Option<String>,
+    /// Whether POST /register/{auth_id} may auto-create unknown users (default: false).
+    #[serde(default)]
+    pub allow_user_creation: bool,
+}
+
+impl WebLoginConfig {
+    pub fn effective_admin_token(&self) -> Option<String> {
+        if let Ok(env_tok) = std::env::var("HEADSCALE_WEB_ADMIN_TOKEN") {
+            let trimmed = env_tok.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+        self.admin_token
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.enabled && self.effective_admin_token().is_some()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -76,6 +121,8 @@ impl Default for Config {
                 nameservers: vec!["1.1.1.1".to_string()],
             },
             derp: DerpConfig::default(),
+            web_login: WebLoginConfig::default(),
+            api_auth: ApiAuthConfig::default(),
         }
     }
 }
