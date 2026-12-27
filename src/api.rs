@@ -209,6 +209,9 @@ pub fn router(state: Arc<AppState>) -> Router {
             "/register/{auth_id}",
             get(web_register_page).post(web_register_approve),
         )
+        .route("/admin", get(crate::webui::admin_ui_page))
+        .route("/admin/", get(crate::webui::admin_ui_page))
+        .nest("/admin/api", api_router.clone())
         .nest("/api/v1", api_router)
         .layer(middleware::from_fn(|req, next| log_request("http", req, next)))
         .with_state(state)

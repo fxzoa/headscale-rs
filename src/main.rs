@@ -8,6 +8,7 @@ mod derp;
 mod derp_server;
 mod noise;
 mod ts2021;
+mod webui;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};

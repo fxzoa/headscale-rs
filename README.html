@@ -242,7 +242,7 @@
         <span class="badge">HuJSON ACL エンジン</span>
       </div>
       <h1>headscale-rs 技術仕様書・API リファレンス・運用ガイド</h1>
-      <p>Tailscale 互換セルフホスト型コントロールプレーン（<code>juanfont/headscale</code>）の純 Rust 実装です。セクションごとに分類した 11 タブ構成で、全体設計・処理フロー・Client API・管理 API/CLI・環境設定・実機検証・Caddy 連携・認証とセキュリティ設計・ライフサイクル/API認証/機能差分・接続トラブルシューティング事例・Exit Node 構築/承認/運用を網羅します。</p>
+      <p>Tailscale 互換セルフホスト型コントロールプレーン（<code>juanfont/headscale</code>）の純 Rust 実装です。セクションごとに分類した 12 タブ構成で、全体設計・処理フロー・Client API・管理 API/CLI・環境設定・実機検証・Caddy 連携・認証とセキュリティ設計・ライフサイクル/API認証/機能差分・接続トラブルシューティング事例・Exit Node 構築/承認/運用・ファイル構成一覧を網羅します。</p>
     </header>
 
     <nav class="tab-bar" role="tablist" aria-label="ドキュメント分類タブ">
@@ -257,6 +257,7 @@
       <button class="tab-btn" role="tab" aria-selected="false" data-tab="lifecycle">9. ライフサイクル・API認証・機能差分</button>
       <button class="tab-btn" role="tab" aria-selected="false" data-tab="troubleshoot">10. 接続トラブルシューティング事例</button>
       <button class="tab-btn" role="tab" aria-selected="false" data-tab="exit-node">11. Exit Node 構築・承認・運用</button>
+      <button class="tab-btn" role="tab" aria-selected="false" data-tab="files">12. ファイル構成一覧</button>
     </nav>
 
     <!-- =================================================================== -->
@@ -764,6 +765,27 @@ curl -sS http://127.0.0.1:8085/api/v1/node
 curl -i -X DELETE http://127.0.0.1:8085/api/v1/node/2</pre>
           </div>
         </div>
+      </section>
+
+      <section>
+        <h2>管理 Web UI（<code>/admin</code>・<code>/admin/api/*</code> / ローカル限定）</h2>
+        <p>CLI や REST API で操作する主要項目をブラウザから管理できる単一ファイルの管理画面（<code>src/webui.rs</code>、外部 CDN なし）を内蔵しています。本番環境では Caddy の <code>@not_local</code> ルールにより外部からのアクセスは Basic 認証の有無を問わず <code>403 Forbidden</code> になります。</p>
+        <table>
+          <thead>
+            <tr><th>タブ</th><th>主な操作</th><th>対応 API</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>Nodes</td><td>一覧確認・リネーム・ユーザー移動・有効期限切れ（Expire）・タグ変更・削除</td><td><code>/admin/api/node*</code></td></tr>
+            <tr><td>Users</td><td>一覧確認・作成・リネーム・削除</td><td><code>/admin/api/user*</code></td></tr>
+            <tr><td>Routes / Exit Node</td><td>広告ルート / Exit Node 一覧・承認 / 無効化・ノード単位一括承認</td><td><code>/admin/api/routes*</code></td></tr>
+            <tr><td>PreAuthKeys</td><td>事前認証キー作成・一覧・期限切れ（Expire）</td><td><code>/admin/api/preauthkey*</code></td></tr>
+            <tr><td>API Keys</td><td>REST API キー作成・一覧・期限切れ（Bearer 認証値は <code>sessionStorage</code> のみ）</td><td><code>/admin/api/apikey*</code></td></tr>
+            <tr><td>DERP / ACL Policy</td><td>DERP 状態・現在 ACL ポリシー表示・ホットリロード</td><td><code>/admin/api/policy*</code></td></tr>
+          </tbody>
+        </table>
+        <pre># 手元 PC から SSH ポートフォワードで管理 Web UI を開く
+gcloud compute ssh vm-nanbjbank --zone=us-central1-a --project=nanbjbank-project -- -L 8085:127.0.0.1:8085
+# 接続後、ブラウザで http://127.0.0.1:8085/admin を開く</pre>
       </section>
     </div>
 
@@ -1767,6 +1789,136 @@ curl http://127.0.0.1:8085/api/v1/policy</pre>
         </table>
       </section>
     </div>
+
+    <!-- =================================================================== -->
+    <!-- TAB 12: ファイル構成一覧                                             -->
+    <!-- =================================================================== -->
+    <div id="tab-files" class="tab-panel" role="tabpanel">
+      <section>
+        <h2>1. ローカルリポジトリ構成（<code>/mnt/d/rust/headscale-rs/</code>）</h2>
+        <pre>headscale-rs/
+├── Cargo.toml                  # 依存クレート定義（crypto_box 0.9 等）
+├── Cargo.lock                  # 依存バージョンロック
+├── Dockerfile                  # コンテナビルド定義
+├── README.html                 # 本ドキュメント（12 タブ構成）
+├── .gitignore                  # 機密情報・DB・ビルド成果物の除外設定
+├── config.yaml.example         # 設定テンプレート（Git 管理対象）
+├── Caddyfile.example           # Caddy 設定テンプレート（Git 管理対象）
+├── acl.json.example            # ACL ポリシーテンプレート（Git 管理対象）
+├── config.yaml                 # [除外] 実運用設定（admin_token 等を含む）
+├── Caddyfile                   # [除外] 実運用 Caddyfile（Basic 認証ハッシュ・/admin ローカル限定）
+├── acl.json                    # [除外] 実運用 ACL / autoApprovers ポリシー
+├── derp.yaml                   # 自前 DERP リージョン定義（未追跡）
+├── headscale.db                # [除外] ローカル SQLite DB
+├── noise_private.key           # [除外] サーバー Noise 秘密鍵
+├── certs/                      # [除外] TLS 証明書・秘密鍵
+│   ├── fullchain.pem
+│   └── privkey.pem
+├── deploy/
+│   ├── caddy.env.example       # Caddy 環境変数テンプレート
+│   └── caddy.service.example   # systemd ユニットテンプレート
+└── src/                        # Rust ソースコード（合計 7,486 行）
+    ├── main.rs                 # エントリーポイント・CLI サブコマンド・サーバー起動
+    ├── api.rs                  # 管理 REST API (/api/v1/*, /verify) / 管理 Web UI ルート (/admin*)
+    ├── ts2021.rs               # TS2021 (/ts2021, /machine/register, /machine/map)
+    ├── acl.rs                  # HuJSON ACL / grants / ssh / tagOwners / autoApprovers
+    ├── db.rs                   # SQLite スキーマ・マイグレーション・CRUD
+    ├── webui.rs                # 管理 Web UI 単一 HTML/JS（6 タブ・外部 CDN なし）
+    ├── noise.rs                # Noise_IK_25519_ChaChaPoly_BLAKE2s トランスポート
+    ├── derp_server.rs          # 内蔵 DERP v2 / STUN (UDP 3478) サーバー
+    ├── derp.rs                 # DERPMap 読み込み・マージ配信
+    ├── config.rs               # config.yaml 構造体定義・バリデーション
+    ├── auth.rs                 # 認証ヘルパー
+    └── crypto.rs               # 鍵・エンコーディングユーティリティ</pre>
+      </section>
+
+      <section>
+        <h2>2. Rust ソースモジュール一覧（<code>src/</code>）</h2>
+        <table>
+          <thead>
+            <tr><th>ファイル</th><th>行数</th><th>主な役割</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><code>src/main.rs</code></td><td>1,206</td><td>起動処理、内蔵 DERP/STUN 初期化、CLI（users / nodes / routes / preauthkeys / apikeys 等）、統合テスト</td></tr>
+            <tr><td><code>src/ts2021.rs</code></td><td>1,199</td><td>TS2021 ハンドシェイク、MapResponse 生成、Taildrop（<code>file-sharing</code>）、Hostinfo 保存、Split DNS / ExtraRecords、オンライン状態追跡</td></tr>
+            <tr><td><code>src/api.rs</code></td><td>1,153</td><td>Axum ルーター、<code>/api/v1/*</code>、<code>/admin</code>・<code>/admin/api/*</code>、<code>/verify</code>（derper クライアント検証）、Bearer API キー認証ミドルウェア</td></tr>
+            <tr><td><code>src/acl.rs</code></td><td>997</td><td>ACL・<code>tagOwners</code>・<code>grants</code>・<code>ssh</code>・<code>autoApprovers</code>・<code>nodeAttrs</code>・テスト検証エンジン</td></tr>
+            <tr><td><code>src/db.rs</code></td><td>839</td><td>SQLite（users / nodes / routes / preauthkeys / api_keys）、自動マイグレーション、エフェメラルノード GC</td></tr>
+            <tr><td><code>src/webui.rs</code></td><td>553</td><td>ライトモード単一ファイル管理 Web UI（Nodes / Users / Routes / PreAuthKeys / API Keys / DERP &amp; ACL）</td></tr>
+            <tr><td><code>src/noise.rs</code></td><td>523</td><td>Tailscale Noise_IK 暗号化フレーム送受信</td></tr>
+            <tr><td><code>src/derp_server.rs</code></td><td>484</td><td>Embedded DERP v2（NaCl <code>crypto_box</code> / <code>frameServerInfo</code>）および RFC 5389 STUN</td></tr>
+            <tr><td><code>src/config.rs</code></td><td>216</td><td><code>ApiAuthConfig</code>、<code>EmbeddedDerpConfig</code>、<code>DnsConfig</code>（Split DNS / ExtraRecords）等</td></tr>
+            <tr><td><code>src/derp.rs</code></td><td>159</td><td>DERPMap の構築・読み込み</td></tr>
+            <tr><td><code>src/auth.rs</code></td><td>106</td><td>認証・トークン検証補助</td></tr>
+            <tr><td><code>src/crypto.rs</code></td><td>51</td><td>暗号プリミティブ補助</td></tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section>
+        <h2>3. 設定・テンプレート・機密区分一覧</h2>
+        <table>
+          <thead>
+            <tr><th>ローカルファイル</th><th>本番 VM 配置先</th><th>Git 管理</th><th>備考・同期方針</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>config.yaml</code></td>
+              <td><code>/opt/headscale-rs/config.yaml</code></td>
+              <td>除外（<code>.gitignore</code>）</td>
+              <td><code>admin_token</code> を含む。本番と SHA-256 一致で運用</td>
+            </tr>
+            <tr>
+              <td><code>Caddyfile</code></td>
+              <td><code>/etc/caddy/Caddyfile</code></td>
+              <td>除外（<code>.gitignore</code>）</td>
+              <td>Basic 認証ハッシュを含む。<code>/admin</code>・<code>/admin/*</code>・<code>/api/v1/*</code>・<code>/verify</code> は外部 <code>403</code></td>
+            </tr>
+            <tr>
+              <td><code>acl.json</code></td>
+              <td><code>/opt/headscale-rs/acl.json</code></td>
+              <td>除外（<code>.gitignore</code>）</td>
+              <td><code>tagOwners</code> / <code>acls</code> / <code>autoApprovers.exitNode</code> を定義。反映後は <code>POST /api/v1/policy/reload</code> で無停止リロード</td>
+            </tr>
+            <tr>
+              <td><code>derp.yaml</code></td>
+              <td><code>/opt/headscale-rs/derp.yaml</code></td>
+              <td>未追跡</td>
+              <td><code>hs.btczoa.app</code> のリージョン定義（機密情報なし）。本番と SHA-256 一致</td>
+            </tr>
+            <tr>
+              <td><code>*.example</code> / <code>deploy/*.example</code></td>
+              <td>—</td>
+              <td>管理対象</td>
+              <td>機密値をプレースホルダー化した配布用テンプレート</td>
+            </tr>
+            <tr>
+              <td><code>headscale.db</code> / <code>noise_private.key</code> / <code>certs/*</code></td>
+              <td><code>/opt/headscale-rs/</code></td>
+              <td>除外（<code>.gitignore</code>）</td>
+              <td>ランタイム DB・秘密鍵。ローカル同期対象外（VM 上でバックアップ保持）</td>
+            </tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section>
+        <h2>4. 本番 VM（<code>vm-nanbjbank</code>）配置構成</h2>
+        <pre>/etc/caddy/
+└── Caddyfile                      # 本番リバースプロキシ（/admin, /api/v1/*, /verify は外部 403）
+
+/opt/headscale-rs/
+├── headscale-rs                   # リリースバイナリ（127.0.0.1:8085 TCP + 0.0.0.0:3478 UDP）
+├── config.yaml                    # 実運用設定（permission 600）
+├── acl.json                       # 実運用 ACL / autoApprovers
+├── derp.yaml                      # DERP リージョン定義
+├── headscale.db                   # 本番 SQLite DB（同期対象外）
+├── noise_private.key              # 本番 Noise 秘密鍵（同期対象外）
+├── headscale-rs.pre-*.bak         # デプロイ前バイナリ退避
+├── config.yaml.pre-*.bak          # 設定変更前バックアップ
+└── headscale.db.pre-*.bak         # マイグレーション前 DB バックアップ</pre>
+      </section>
+    </div>
   </main>
 
   <script>
@@ -1783,7 +1935,8 @@ curl http://127.0.0.1:8085/api/v1/policy</pre>
         auth: document.getElementById('tab-auth'),
         lifecycle: document.getElementById('tab-lifecycle'),
         troubleshoot: document.getElementById('tab-troubleshoot'),
-        'exit-node': document.getElementById('tab-exit-node')
+        'exit-node': document.getElementById('tab-exit-node'),
+        files: document.getElementById('tab-files')
       };
       function activate(key) {
         buttons.forEach(btn => {
