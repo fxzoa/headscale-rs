@@ -1705,7 +1705,12 @@ $HS routes list
 # ノード ID 1 の広告ルートを一括承認（CLI または REST API）
 $HS routes enable-node 1
 # または:
-curl -X POST http://127.0.0.1:8085/api/v1/node/1/routes/enable</pre>
+curl -X POST http://127.0.0.1:8085/api/v1/node/1/routes/enable
+
+# 個別ルート承認
+$HS routes enable &lt;route_id&gt;
+curl -X POST http://127.0.0.1:8085/api/v1/routes/&lt;route_id&gt;/enable</pre>
+            <p>※<code>api_auth.required: true</code> の場合は REST API へ <code>-H "Authorization: Bearer &lt;APIキー&gt;"</code> を付与します。</p>
           </div>
           <div class="card">
             <h3>Step 3: 利用ノード側で有効化</h3>
@@ -1730,7 +1735,10 @@ sudo tailscale set --exit-node=</pre>
     "exitNode": ["tag:exit", "alice"]
   }
 }</pre>
-        <p>該当タグまたはユーザーに属するノードが <code>0.0.0.0/0</code> / <code>::/0</code> を広告すると、<code>headscale-rs</code> が自動で <code>enabled=true</code> にします。</p>
+        <p>該当タグまたはユーザーに属するノードが <code>0.0.0.0/0</code> / <code>::/0</code> を広告すると、<code>headscale-rs</code> が自動で <code>enabled=true</code> にします。<code>acl.json</code> を編集した後は無停止で反映できます。</p>
+        <pre># ACL ポリシーを無停止リロード（全ピアへ即時反映）
+curl -X POST http://127.0.0.1:8085/api/v1/policy/reload
+curl http://127.0.0.1:8085/api/v1/policy</pre>
       </section>
 
       <section>
