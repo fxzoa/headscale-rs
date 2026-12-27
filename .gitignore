@@ -5,9 +5,12 @@
 
 # Certificates & private keys
 certs/
+**/certs/
 *.pem
 *.key
 *.crt
+*.der
+*.jwk
 *.p12
 *.pfx
 noise_private.key
@@ -19,13 +22,28 @@ noise_private.key
 *.sqlite
 *.sqlite3
 
-# Environment & runtime secrets (keep *.example templates)
+# Environment & runtime secrets/configs (keep *.example templates)
+config.yaml
+config.yml
+config.*.yaml
+config.*.yml
+Caddyfile
+Caddyfile.*
+!Caddyfile.example
+acl.json
+acl.*.json
+deploy/caddy.service
+!deploy/*.example
 .env
 .env.*
 !.env.example
 deploy/caddy.env
 *.env
 !*.env.example
+*secret*
+*token*
+*credential*
+*.bak
 
 # Logs & OS/editor files
 *.log
