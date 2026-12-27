@@ -856,12 +856,21 @@ cargo run -- serve</pre>
   -c /opt/derper/derper.conf \
   -a :8086 -http-port -1 \
   -stun -stun-port 3478 \
-  -hostname hs.btczoa.app</pre>
-            <p><code>-a :8086</code> により STUN を <code>0.0.0.0:3478/udp</code> で待ち受けます。クラウド FW では <code>tcp:80,443</code> と <code>udp:3478</code> のみ許可し、<code>8085</code> / <code>8086</code> は非公開にします。</p>
+  -hostname hs.btczoa.app \
+  -verify-client-url=http://127.0.0.1:8085/verify \
+  -verify-client-url-fail-open=false</pre>
+            <p><code>-a :8086</code> により STUN を <code>0.0.0.0:3478/udp</code> で待ち受け、<code>-verify-client-url</code>（fail-closed）で登録済み・未失効ノード以外の DERP 利用を拒否します。クラウド FW では <code>tcp:80,443</code> と <code>udp:3478</code> のみ許可し、<code>8085</code> / <code>8086</code> は非公開にします。</p>
           </div>
           <div class="card">
             <h3>Caddyfile ルーティング抜粋</h3>
-            <pre>@derp path /derp /derp/* /bootstrap-dns
+            <pre>@admin_api path /api/v1/* /verify
+handle @admin_api {
+  handle @not_local {
+    respond "Forbidden" 403
+  }
+  reverse_proxy 127.0.0.1:8085 { flush_interval -1 }
+}
+@derp path /derp /derp/* /bootstrap-dns
 handle @derp {
   reverse_proxy 127.0.0.1:8086 {
     flush_interval -1
@@ -1483,8 +1492,8 @@ curl -sS -u "admin:&lt;PASS&gt;" -X POST \
             <p><code>/machine/map</code> ストリーム接続カウントで <code>TailcfgNode.Online</code> を実状態化しました。<code>nodes</code> テーブルに <code>ephemeral</code> / <code>expiry</code> を自動マイグレーション追加し、失効時の再認証強制（<code>KeyExpiry</code> / <code>Expired</code>）と Ephemeral 切断 30 秒後の自動削除に対応しています。</p>
           </div>
           <div class="card">
-            <h3>Taildrop（<code>Hostinfo.OS</code> / <code>Services</code>）</h3>
-            <p><code>TailcfgNode</code> に <code>Capabilities</code> / <code>CapMap</code>（<code>https://tailscale.com/cap/file-sharing</code>）を付与し、<code>nodes</code> テーブルへ <code>os</code> と <code>services</code>（<code>peerapi4</code> / <code>peerapi6</code>）を永続化・再配信するようにしました。</p>
+            <h3>Taildrop &amp; DERP クライアント検証</h3>
+            <p><code>TailcfgNode</code> に <code>Capabilities</code> / <code>CapMap</code>（<code>https://tailscale.com/cap/file-sharing</code>）を付与し、<code>os</code> と <code>services</code>（<code>peerapi4</code> / <code>peerapi6</code>）を永続化・再配信します。また <code>POST /verify</code> で <code>derper --verify-client-url</code> に対応し、登録済み・未失効ノードのみ <code>{"Allow": true}</code> を返します（外部からは Caddy が <code>403</code> 遮断）。</p>
           </div>
         </div>
       </section>
@@ -1560,7 +1569,7 @@ cargo build --release # target/release/headscale-rs (16MB)</pre>
             <tr>
               <td><span class="pill">中</span></td>
               <td>ネットワーク / DERP</td>
-              <td><code>derper --verify-client-url</code> 連携エンドポイント、Embedded DERP サーバー（現在は別プロセス <code>derper</code> で運用）、ACL に応じた <code>file-sharing</code> 付与制御</td>
+              <td>Embedded DERP サーバー（現在は別プロセス <code>derper</code> + <code>POST /verify</code> で運用）、ACL に応じた <code>file-sharing</code> 付与制御</td>
             </tr>
             <tr>
               <td><span class="pill">中</span></td>

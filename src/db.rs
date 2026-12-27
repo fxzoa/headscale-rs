@@ -386,6 +386,28 @@ impl Database {
         Ok(row)
     }
 
+    pub async fn is_node_key_allowed(&self, node_key: &str) -> Result<bool> {
+        let trimmed = node_key.trim();
+        if trimmed.is_empty() {
+            return Ok(false);
+        }
+        let row = sqlx::query_as::<_, Node>(
+            "SELECT id, machine_key, node_key, disco_key, hostname, given_name, user_id, ipv4, ipv6, endpoints, os, services, ephemeral, expiry, last_seen, created_at FROM nodes WHERE node_key = ?",
+        )
+        .bind(trimmed)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some(node) = row else {
+            return Ok(false);
+        };
+        if let Some(exp) = node.expiry
+            && exp <= Utc::now()
+        {
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
     pub async fn allocate_next_ips(&self) -> Result<(String, String)> {
         let max_id: (i64,) = sqlx::query_as("SELECT COALESCE(MAX(id), 0) FROM nodes")
             .fetch_one(&self.pool)

@@ -197,6 +197,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/health", get(health))
         .route("/key", get(get_server_key))
         .route("/ts2021", post(ts2021::ts2021_upgrade_handler))
+        .route("/verify", post(derp_verify_client))
         .route(
             "/register/{auth_id}",
             get(web_register_page).post(web_register_approve),
@@ -1045,4 +1046,38 @@ async fn expire_api_key(
             Json(serde_json::json!({ "error": e.to_string() })),
         ),
     }
+}
+
+#[derive(Deserialize)]
+pub struct DerpAdmitClientRequest {
+    #[serde(rename = "NodePublic", default)]
+    pub node_public: String,
+    #[serde(rename = "Source", default)]
+    pub source: String,
+}
+
+#[derive(Serialize)]
+pub struct DerpAdmitClientResponse {
+    #[serde(rename = "Allow")]
+    pub allow: bool,
+}
+
+async fn derp_verify_client(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<DerpAdmitClientRequest>,
+) -> impl IntoResponse {
+    let allow = match state.db.is_node_key_allowed(&req.node_public).await {
+        Ok(allowed) => allowed,
+        Err(e) => {
+            tracing::error!(error = %e, "derp verify DB error");
+            false
+        }
+    };
+    tracing::info!(
+        node_public = %req.node_public,
+        source = %req.source,
+        allow = allow,
+        "derper client verification"
+    );
+    (StatusCode::OK, Json(DerpAdmitClientResponse { allow }))
 }

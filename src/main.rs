@@ -1060,6 +1060,45 @@ mod tests {
             .await?;
         assert_eq!(after_expire.status(), reqwest::StatusCode::UNAUTHORIZED);
 
+        // Verify derper --verify-client-url endpoint
+        let verify_node = db
+            .upsert_node(
+                "mkey:derpverify1",
+                "nodekey:derpverify1",
+                "",
+                "derp-box",
+                alice.id,
+            )
+            .await?;
+        let allow_resp: serde_json::Value = client
+            .post(format!("http://{addr}/verify"))
+            .json(&serde_json::json!({ "NodePublic": "nodekey:derpverify1", "Source": "1.2.3.4:1234" }))
+            .send()
+            .await?
+            .json()
+            .await?;
+        assert_eq!(allow_resp["Allow"], true);
+
+        let deny_unknown: serde_json::Value = client
+            .post(format!("http://{addr}/verify"))
+            .json(&serde_json::json!({ "NodePublic": "nodekey:unknown", "Source": "1.2.3.4:1234" }))
+            .send()
+            .await?
+            .json()
+            .await?;
+        assert_eq!(deny_unknown["Allow"], false);
+
+        db.set_node_expiry(verify_node.id, Some(chrono::Utc::now()))
+            .await?;
+        let deny_expired: serde_json::Value = client
+            .post(format!("http://{addr}/verify"))
+            .json(&serde_json::json!({ "NodePublic": "nodekey:derpverify1", "Source": "1.2.3.4:1234" }))
+            .send()
+            .await?
+            .json()
+            .await?;
+        assert_eq!(deny_expired["Allow"], false);
+
         server.abort();
         Ok(())
     }
