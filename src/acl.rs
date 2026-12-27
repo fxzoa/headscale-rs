@@ -391,19 +391,24 @@ impl AclEngine {
         };
         for test in &policy.tests {
             let src_res = resolve_alias(&test.src, policy, all_nodes, users);
-            let Some(&src_id) = src_res.node_ids.iter().next() else {
+            if src_res.node_ids.is_empty() {
                 bail!("ACL test src not found: {}", test.src);
-            };
-            let src_node = all_nodes.iter().find(|n| n.id == src_id).unwrap();
+            }
+            let src_nodes: Vec<&Node> = all_nodes
+                .iter()
+                .filter(|n| src_res.node_ids.contains(&n.id))
+                .collect();
             for acc in &test.accept {
                 let (host, _) = parse_dst_spec(acc)?;
                 let dst_res = resolve_alias(&host, policy, all_nodes, users);
-                let Some(&dst_id) = dst_res.node_ids.iter().next() else {
+                if dst_res.node_ids.is_empty() {
                     bail!("ACL test accept dst not found: {acc}");
-                };
-                let dst_node = all_nodes.iter().find(|n| n.id == dst_id).unwrap();
-                let (_, allowed) = self.compile_for_node(src_node, all_nodes, users);
-                if !allowed.contains(&dst_node.id) {
+                }
+                let ok = src_nodes.iter().any(|src_node| {
+                    let (_, allowed) = self.compile_for_node(src_node, all_nodes, users);
+                    dst_res.node_ids.iter().any(|dst_id| allowed.contains(dst_id))
+                });
+                if !ok {
                     bail!(
                         "ACL test FAILED: expected {} -> {acc} to be accepted",
                         test.src
@@ -413,9 +418,9 @@ impl AclEngine {
             for den in &test.deny {
                 let (host, _) = parse_dst_spec(den)?;
                 let dst_res = resolve_alias(&host, policy, all_nodes, users);
-                if let Some(&dst_id) = dst_res.node_ids.iter().next() {
+                for src_node in &src_nodes {
                     let (_, allowed) = self.compile_for_node(src_node, all_nodes, users);
-                    if allowed.contains(&dst_id) {
+                    if dst_res.node_ids.iter().any(|dst_id| allowed.contains(dst_id)) {
                         bail!("ACL test FAILED: expected {} -> {den} to be denied", test.src);
                     }
                 }

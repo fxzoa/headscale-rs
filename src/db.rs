@@ -538,12 +538,13 @@ impl Database {
         if let Some(existing) = self.get_node_by_machine_key(machine_key).await? {
             let now = Utc::now();
             sqlx::query(
-                "UPDATE nodes SET node_key = ?, disco_key = CASE WHEN ? != '' THEN ? ELSE disco_key END, hostname = ?, ephemeral = ?, expiry = NULL, last_seen = ? WHERE id = ?",
+                "UPDATE nodes SET node_key = ?, disco_key = CASE WHEN ? != '' THEN ? ELSE disco_key END, hostname = ?, user_id = ?, ephemeral = ?, expiry = NULL, last_seen = ? WHERE id = ?",
             )
             .bind(node_key)
             .bind(disco_key)
             .bind(disco_key)
             .bind(clean_hostname)
+            .bind(user_id)
             .bind(ephemeral)
             .bind(now)
             .bind(existing.id)
@@ -557,6 +558,7 @@ impl Database {
                     disco_key.to_string()
                 },
                 hostname: clean_hostname.to_string(),
+                user_id,
                 ephemeral,
                 expiry: None,
                 last_seen: now,

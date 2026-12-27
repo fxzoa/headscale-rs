@@ -4,6 +4,10 @@ use axum::{
     http::{HeaderValue, Request, Response, StatusCode, header},
     response::IntoResponse,
 };
+use crypto_box::{
+    PublicKey as BoxPublicKey, SalsaBox, SecretKey as BoxSecretKey,
+    aead::{Aead, AeadCore, OsRng},
+};
 use serde_json::{Map, Value, json};
 use std::{collections::HashMap, io, net::SocketAddr, sync::Arc, time::Duration};
 use tokio::{
@@ -17,6 +21,7 @@ use crate::{api::AppState, config::EmbeddedDerpConfig, crypto::NoiseKeypair};
 const DERP_MAGIC: &[u8; 8] = b"DERP\xf0\x9f\x94\x91";
 const FRAME_SERVER_KEY: u8 = 0x01;
 const FRAME_CLIENT_INFO: u8 = 0x02;
+const FRAME_SERVER_INFO: u8 = 0x03;
 const FRAME_SEND_PACKET: u8 = 0x04;
 const FRAME_RECV_PACKET: u8 = 0x05;
 const FRAME_KEEP_ALIVE: u8 = 0x06;
@@ -29,6 +34,7 @@ const MAX_FRAME_LEN: usize = 64 * 1024;
 #[derive(Clone)]
 pub struct EmbeddedDerpState {
     pub public_key: [u8; 32],
+    pub secret_key: [u8; 32],
     pub clients: Arc<RwLock<HashMap<[u8; 32], mpsc::Sender<Vec<u8>>>>>,
 }
 
@@ -36,6 +42,7 @@ impl EmbeddedDerpState {
     pub fn from_noise_key(kp: &NoiseKeypair) -> Self {
         Self {
             public_key: kp.public,
+            secret_key: kp.secret,
             clients: Arc::new(RwLock::new(HashMap::new())),
         }
     }
@@ -215,16 +222,41 @@ where
         .await?;
     writer.flush().await?;
 
-    // 2. Receive frameClientInfo: first 32 bytes are the client's node public key
+    // 2. Receive frameClientInfo: 32-byte client pubkey + 24-byte nonce + NaCl box ciphertext
     let (ftype, payload) = read_frame(&mut reader).await?;
-    if ftype != FRAME_CLIENT_INFO || payload.len() < 32 {
+    if ftype != FRAME_CLIENT_INFO || payload.len() < 32 + 24 + 16 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "expected frameClientInfo with 32-byte node key",
+            "expected frameClientInfo with pubkey, nonce, and sealed payload",
         ));
     }
     let mut client_pub = [0u8; 32];
     client_pub.copy_from_slice(&payload[..32]);
+    let mut client_nonce = [0u8; 24];
+    client_nonce.copy_from_slice(&payload[32..56]);
+    let ciphertext = &payload[56..];
+
+    let server_sk = BoxSecretKey::from(app.embedded_derp.secret_key);
+    let client_pk = BoxPublicKey::from(client_pub);
+    let crypto = SalsaBox::new(&client_pk, &server_sk);
+
+    let plaintext = crypto
+        .decrypt((&client_nonce).into(), ciphertext)
+        .map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "failed to decrypt frameClientInfo NaCl box",
+            )
+        })?;
+    let client_info: Value = serde_json::from_slice(&plaintext).map_err(|e| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("invalid frameClientInfo JSON: {e}"),
+        )
+    })?;
+    let client_ver = client_info.get("Version").and_then(|v| v.as_u64()).unwrap_or(0);
+    tracing::debug!(version = client_ver, "embedded DERP decrypted clientInfo");
+
     let node_key_str = format!("nodekey:{}", hex::encode(client_pub));
 
     if app.config.embedded_derp.verify_clients {
@@ -245,6 +277,21 @@ where
             ));
         }
     }
+
+    // 3. Send encrypted frameServerInfo: 24-byte nonce + NaCl box(JSON)
+    let server_info_json = serde_json::to_vec(&json!({ "Version": 2 }))
+        .map_err(|e| io::Error::new(io::ErrorKind::Other, e))?;
+    let server_nonce = SalsaBox::generate_nonce(&mut OsRng);
+    let sealed_info = crypto
+        .encrypt(&server_nonce, server_info_json.as_slice())
+        .map_err(|_| io::Error::new(io::ErrorKind::Other, "failed to seal frameServerInfo"))?;
+    let mut sinfo_payload = Vec::with_capacity(24 + sealed_info.len());
+    sinfo_payload.extend_from_slice(&server_nonce);
+    sinfo_payload.extend_from_slice(&sealed_info);
+    writer
+        .write_all(&encode_frame(FRAME_SERVER_INFO, &sinfo_payload))
+        .await?;
+    writer.flush().await?;
 
     let (tx, mut rx) = mpsc::channel::<Vec<u8>>(64);
     {
@@ -413,5 +460,25 @@ mod tests {
         assert_eq!(frame[0], FRAME_RECV_PACKET);
         assert_eq!(&frame[5..37], &from);
         assert_eq!(&frame[37..], b"wg-hello");
+    }
+
+    #[test]
+    fn test_nacl_box_client_server_info_roundtrip() {
+        let server_kp = NoiseKeypair::generate();
+        let client_kp = NoiseKeypair::generate();
+        let client_box = SalsaBox::new(
+            &BoxPublicKey::from(server_kp.public),
+            &BoxSecretKey::from(client_kp.secret),
+        );
+        let nonce = SalsaBox::generate_nonce(&mut OsRng);
+        let msg = br#"{"Version":2}"#;
+        let ct = client_box.encrypt(&nonce, msg.as_slice()).unwrap();
+
+        let server_box = SalsaBox::new(
+            &BoxPublicKey::from(client_kp.public),
+            &BoxSecretKey::from(server_kp.secret),
+        );
+        let pt = server_box.decrypt(&nonce, ct.as_slice()).unwrap();
+        assert_eq!(pt, msg);
     }
 }
