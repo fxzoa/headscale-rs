@@ -303,7 +303,24 @@ async fn create_user(
 
 async fn list_nodes(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     match state.db.list_nodes().await {
-        Ok(nodes) => (StatusCode::OK, Json(serde_json::json!({ "nodes": nodes }))),
+        Ok(nodes) => {
+            let online_snapshot = state.online_nodes.read().await;
+            let enriched: Vec<serde_json::Value> = nodes
+                .into_iter()
+                .map(|node| {
+                    let online = online_snapshot.get(&node.id).copied().unwrap_or(0) > 0;
+                    let mut val = serde_json::to_value(&node).unwrap_or_default();
+                    if let Some(obj) = val.as_object_mut() {
+                        obj.insert("online".to_string(), serde_json::Value::Bool(online));
+                    }
+                    val
+                })
+                .collect();
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({ "nodes": enriched })),
+            )
+        }
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({ "error": e.to_string() })),

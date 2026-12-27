@@ -169,7 +169,7 @@ const ADMIN_HTML: &str = r#"<!DOCTYPE html>
     <table>
       <thead>
         <tr>
-          <th>ID</th><th>名前</th><th>User</th><th>IPv4 / IPv6</th><th>OS</th><th>Tags</th><th>状態</th><th>操作</th>
+          <th>ID</th><th>名前</th><th>User</th><th>IPv4 / IPv6</th><th>OS</th><th>Tags</th><th>状態</th><th>最終接続</th><th>操作</th>
         </tr>
       </thead>
       <tbody id="nodes-tbody"></tbody>
@@ -361,15 +361,27 @@ function renderUsers() {
   void tb;
 }
 
+function fmtTime(iso) {
+  if (!iso) return '-';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return String(iso).slice(0, 19);
+  const pad = v => String(v).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
 function renderNodes() {
   const tbody = document.getElementById('nodes-tbody');
   tbody.innerHTML = '';
   state.nodes.forEach(n => {
     const tags = (() => { try { return JSON.parse(n.tags || '[]'); } catch { return []; } })();
     const flags = [];
+    if (n.online) flags.push('<span class="badge ok">online</span>');
+    else flags.push('<span class="badge off">offline</span>');
     if (n.ephemeral) flags.push('<span class="badge warn">ephemeral</span>');
-    if (n.expiry) flags.push(`<span class="badge warn">exp:${esc(n.expiry.slice(0,10))}</span>`);
-    else flags.push('<span class="badge ok">active</span>');
+    if (n.expiry) {
+      const expired = new Date(n.expiry).getTime() <= Date.now();
+      flags.push(`<span class="badge warn">${expired ? 'expired' : 'exp:' + esc(n.expiry.slice(0,10))}</span>`);
+    }
     const tr = document.createElement('tr');
     tr.innerHTML = `
       <td>${n.id}</td>
@@ -379,6 +391,7 @@ function renderNodes() {
       <td>${esc(n.os || '-')}</td>
       <td><code>${esc(tags.join(', ') || '-')}</code></td>
       <td>${flags.join(' ')}</td>
+      <td><code>${esc(fmtTime(n.last_seen))}</code></td>
       <td class="actions"></td>`;
     const act = tr.querySelector('.actions');
     act.append(
@@ -547,6 +560,7 @@ document.querySelectorAll('.tab').forEach(btn => {
 
 document.getElementById('api-key-input').value = sessionStorage.getItem('hs_api_key') || '';
 refreshAll();
+setInterval(() => { if (!document.hidden) refreshAll(); }, 15000);
 </script>
 </body>
 </html>
