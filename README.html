@@ -242,7 +242,7 @@
         <span class="badge">HuJSON ACL エンジン</span>
       </div>
       <h1>headscale-rs 技術仕様書・API リファレンス・運用ガイド</h1>
-      <p>Tailscale 互換セルフホスト型コントロールプレーン（<code>juanfont/headscale</code>）の純 Rust 実装です。セクションごとに分類した 10 タブ構成で、全体設計・処理フロー・Client API・管理 API/CLI・環境設定・実機検証・Caddy 連携・認証とセキュリティ設計・ライフサイクル/API認証/機能差分・接続トラブルシューティング事例を網羅します。</p>
+      <p>Tailscale 互換セルフホスト型コントロールプレーン（<code>juanfont/headscale</code>）の純 Rust 実装です。セクションごとに分類した 11 タブ構成で、全体設計・処理フロー・Client API・管理 API/CLI・環境設定・実機検証・Caddy 連携・認証とセキュリティ設計・ライフサイクル/API認証/機能差分・接続トラブルシューティング事例・Exit Node 構築/承認/運用を網羅します。</p>
     </header>
 
     <nav class="tab-bar" role="tablist" aria-label="ドキュメント分類タブ">
@@ -256,6 +256,7 @@
       <button class="tab-btn" role="tab" aria-selected="false" data-tab="auth">8. 認証・セキュリティ設計</button>
       <button class="tab-btn" role="tab" aria-selected="false" data-tab="lifecycle">9. ライフサイクル・API認証・機能差分</button>
       <button class="tab-btn" role="tab" aria-selected="false" data-tab="troubleshoot">10. 接続トラブルシューティング事例</button>
+      <button class="tab-btn" role="tab" aria-selected="false" data-tab="exit-node">11. Exit Node 構築・承認・運用</button>
     </nav>
 
     <!-- =================================================================== -->
@@ -1674,6 +1675,90 @@ socat TCP-LISTEN:3390,bind=100.64.0.3,fork,reuseaddr \
         </div>
       </section>
     </div>
+
+    <!-- =================================================================== -->
+    <!-- TAB 11: Exit Node 構築・承認・運用                                   -->
+    <!-- =================================================================== -->
+    <div id="tab-exit-node" class="tab-panel" role="tabpanel">
+      <section>
+        <h2>1. Exit Node 全体の 3 ステップ</h2>
+        <div class="grid">
+          <div class="card">
+            <h3>Step 1: Exit Node 側で広告</h3>
+            <p><strong>Windows（<code>pphome-pc</code>）:</strong></p>
+            <pre>tailscale set --advertise-exit-node
+# 旧バージョンの場合:
+tailscale up --login-server=https://hs.btczoa.app --advertise-exit-node</pre>
+            <p><strong>Linux:</strong> 先に IP フォワーディングを有効化してから広告します。</p>
+            <pre>echo 'net.ipv4.ip_forward = 1' | sudo tee -a /etc/sysctl.d/99-tailscale.conf
+echo 'net.ipv6.conf.all.forwarding = 1' | sudo tee -a /etc/sysctl.d/99-tailscale.conf
+sudo sysctl -p /etc/sysctl.d/99-tailscale.conf
+sudo tailscale set --advertise-exit-node</pre>
+          </div>
+          <div class="card">
+            <h3>Step 2: Control Plane で承認</h3>
+            <p>広告された <code>0.0.0.0/0</code> と <code>::/0</code> は初期状態では <code>enabled=false</code>（未承認）です。<code>headscale-rs</code> 側で承認すると、全ピアへ即時に <code>MapResponse</code> が再配信されます。</p>
+            <pre>HS="sudo /opt/headscale-rs/headscale-rs -c /opt/headscale-rs/config.yaml"
+# 広告状況を確認
+$HS routes list
+
+# ノード ID 1 の広告ルートを一括承認（CLI または REST API）
+$HS routes enable-node 1
+# または:
+curl -X POST http://127.0.0.1:8085/api/v1/node/1/routes/enable</pre>
+          </div>
+          <div class="card">
+            <h3>Step 3: 利用ノード側で有効化</h3>
+            <pre># Exit Node として 100.64.0.2（pphome-pc）を使用
+sudo tailscale set --exit-node=100.64.0.2
+
+# 同一 LAN へのアクセスも残したい場合
+sudo tailscale set --exit-node=100.64.0.2 --exit-node-allow-lan-access=true
+
+# 解除（通常通信へ戻す）
+sudo tailscale set --exit-node=</pre>
+          </div>
+        </div>
+      </section>
+
+      <section>
+        <h2>2. ACL <code>autoApprovers</code> による自動承認</h2>
+        <p>新しい Exit Node を毎回手動承認したくない場合は、ACL ポリシー（HuJSON）に <code>autoApprovers.exitNode</code> を設定できます。</p>
+        <pre>{
+  "tagOwners": { "tag:exit": ["alice"] },
+  "autoApprovers": {
+    "exitNode": ["tag:exit", "alice"]
+  }
+}</pre>
+        <p>該当タグまたはユーザーに属するノードが <code>0.0.0.0/0</code> / <code>::/0</code> を広告すると、<code>headscale-rs</code> が自動で <code>enabled=true</code> にします。</p>
+      </section>
+
+      <section>
+        <h2>3. 疎通確認 &amp; よくある落とし穴</h2>
+        <table>
+          <thead>
+            <tr><th>症状</th><th>主な原因</th><th>確認コマンド / 対処</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>curl ipinfo.io</code> が通信できない</td>
+              <td>Control Plane 側で <code>0.0.0.0/0</code> / <code>::/0</code> が <code>enabled=false</code>（未承認）</td>
+              <td><code>routes list</code> で <code>enabled=true</code> か確認。未承認なら <code>routes enable-node &lt;node_id&gt;</code> を実行</td>
+            </tr>
+            <tr>
+              <td><code>curl ipinfo.io</code> は通るが元の IP と同じ</td>
+              <td>利用ノードで <code>--exit-node</code> が未指定、または 2 台が同じ LAN / 同一回線にいる</td>
+              <td><code>tailscale status</code> で <code>exit node</code> 表示と <code>ip route show table 52</code> の <code>default ... dev tailscale0</code> を確認。同一 LAN では外部 IP が同じになるため <code>tx</code> / <code>rx</code> 増加で経由を判定</td>
+            </tr>
+            <tr>
+              <td>Exit Node 切替後に社内 LAN へ届かない</td>
+              <td>すべての通信が Exit Node へ流れている</td>
+              <td><code>--exit-node-allow-lan-access=true</code> を付けて設定し直す</td>
+            </tr>
+          </tbody>
+        </table>
+      </section>
+    </div>
   </main>
 
   <script>
@@ -1689,7 +1774,8 @@ socat TCP-LISTEN:3390,bind=100.64.0.3,fork,reuseaddr \
         caddy: document.getElementById('tab-caddy'),
         auth: document.getElementById('tab-auth'),
         lifecycle: document.getElementById('tab-lifecycle'),
-        troubleshoot: document.getElementById('tab-troubleshoot')
+        troubleshoot: document.getElementById('tab-troubleshoot'),
+        'exit-node': document.getElementById('tab-exit-node')
       };
       function activate(key) {
         buttons.forEach(btn => {
