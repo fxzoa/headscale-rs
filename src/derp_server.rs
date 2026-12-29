@@ -31,11 +31,13 @@ const FRAME_PING: u8 = 0x12;
 const FRAME_PONG: u8 = 0x13;
 const MAX_FRAME_LEN: usize = 64 * 1024;
 
+type DerpClients = Arc<RwLock<HashMap<[u8; 32], mpsc::Sender<Vec<u8>>>>>;
+
 #[derive(Clone)]
 pub struct EmbeddedDerpState {
     pub public_key: [u8; 32],
     pub secret_key: [u8; 32],
-    pub clients: Arc<RwLock<HashMap<[u8; 32], mpsc::Sender<Vec<u8>>>>>,
+    pub clients: DerpClients,
 }
 
 impl EmbeddedDerpState {
@@ -300,12 +302,12 @@ where
     }
 
     // 3. Send encrypted frameServerInfo: 24-byte nonce + NaCl box(JSON)
-    let server_info_json = serde_json::to_vec(&json!({ "Version": 2 }))
-        .map_err(|e| io::Error::new(io::ErrorKind::Other, e))?;
+    let server_info_json =
+        serde_json::to_vec(&json!({ "Version": 2 })).map_err(io::Error::other)?;
     let server_nonce = SalsaBox::generate_nonce(&mut OsRng);
     let sealed_info = crypto
         .encrypt(&server_nonce, server_info_json.as_slice())
-        .map_err(|_| io::Error::new(io::ErrorKind::Other, "failed to seal frameServerInfo"))?;
+        .map_err(|_| io::Error::other("failed to seal frameServerInfo"))?;
     let mut sinfo_payload = Vec::with_capacity(24 + sealed_info.len());
     sinfo_payload.extend_from_slice(&server_nonce);
     sinfo_payload.extend_from_slice(&sealed_info);
