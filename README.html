@@ -276,11 +276,12 @@
             <text x="110" y="114" text-anchor="middle" font-size="10.5" fill="#475569">Windows / Linux / macOS</text>
 
             <rect x="8" y="150" width="204" height="118" rx="6" fill="#f8fafc" stroke="#64748b" stroke-width="1.5"/>
-            <text x="110" y="174" text-anchor="middle" font-size="13.5" font-weight="700" fill="#0f172a">Browser / Admin CLI</text>
-            <text x="110" y="196" text-anchor="middle" font-size="11" fill="#0f766e" class="svg-mono">GET/POST /register/{id}</text>
-            <text x="110" y="216" text-anchor="middle" font-size="11" fill="#475569" class="svg-mono">/api/v1/{user,node,routes}</text>
-            <text x="110" y="236" text-anchor="middle" font-size="11" fill="#475569" class="svg-mono">/api/v1/{policy,derp}/reload</text>
-            <text x="110" y="254" text-anchor="middle" font-size="10.5" fill="#64748b">管理操作・Web ログイン承認</text>
+            <text x="110" y="172" text-anchor="middle" font-size="13.5" font-weight="700" fill="#0f172a">Browser / Admin CLI</text>
+            <text x="110" y="192" text-anchor="middle" font-size="11" fill="#0f766e" class="svg-mono">GET/POST /register/{id}</text>
+            <text x="110" y="210" text-anchor="middle" font-size="11" fill="#1d4ed8" class="svg-mono">/admin · /admin/api/*</text>
+            <text x="110" y="228" text-anchor="middle" font-size="11" fill="#475569" class="svg-mono">/api/v1/{user,node,routes}</text>
+            <text x="110" y="246" text-anchor="middle" font-size="10.5" fill="#475569" class="svg-mono">/api/v1/{policy,derp}/reload</text>
+            <text x="110" y="261" text-anchor="middle" font-size="10" fill="#64748b">管理操作・Web UI・ログイン承認</text>
 
             <line x1="212" y1="73" x2="254" y2="73" stroke="#0f766e" stroke-width="1.8"/>
             <polygon points="254,73 246,68 246,78" fill="#0f766e"/>
@@ -300,9 +301,9 @@
             <text x="336" y="175" text-anchor="middle" font-size="10" fill="#475569">X-Forwarded-For 付与</text>
 
             <rect x="266" y="190" width="140" height="64" rx="4" fill="#fffbeb" stroke="#f59e0b"/>
-            <text x="336" y="210" text-anchor="middle" font-size="11" font-weight="700" fill="#92400e">管理 API 保護</text>
-            <text x="336" y="227" text-anchor="middle" font-size="10" fill="#78350f" class="svg-mono">/api/v1/*</text>
-            <text x="336" y="243" text-anchor="middle" font-size="10" fill="#78350f">private_ranges 限定</text>
+            <text x="336" y="209" text-anchor="middle" font-size="11" font-weight="700" fill="#92400e">管理経路保護</text>
+            <text x="336" y="226" text-anchor="middle" font-size="9.5" fill="#78350f" class="svg-mono">/admin · /api/v1/* · /verify</text>
+            <text x="336" y="242" text-anchor="middle" font-size="10" fill="#78350f">外部 403 / ローカル限定</text>
 
             <line x1="418" y1="141" x2="460" y2="141" stroke="#1d4ed8" stroke-width="1.8"/>
             <polygon points="460,141 452,136 452,146" fill="#1d4ed8"/>
@@ -320,12 +321,12 @@
             <text x="535" y="136" text-anchor="middle" font-size="10.5" fill="#475569" class="svg-mono">src/acl.rs</text>
 
             <rect x="608" y="100" width="126" height="46" rx="4" fill="#f1f5f9" stroke="#cbd5e1"/>
-            <text x="671" y="119" text-anchor="middle" font-size="11.5" font-weight="700" fill="#0f172a">DERP Manager</text>
-            <text x="671" y="136" text-anchor="middle" font-size="10.5" fill="#475569" class="svg-mono">src/derp.rs</text>
+            <text x="671" y="119" text-anchor="middle" font-size="11" font-weight="700" fill="#0f172a">DERP / STUN</text>
+            <text x="671" y="136" text-anchor="middle" font-size="9.5" fill="#475569" class="svg-mono">derp.rs · derp_server.rs</text>
 
             <rect x="472" y="154" width="126" height="46" rx="4" fill="#f8fafc" stroke="#cbd5e1"/>
-            <text x="535" y="173" text-anchor="middle" font-size="11.5" font-weight="700" fill="#0f172a">Web Auth Store</text>
-            <text x="535" y="190" text-anchor="middle" font-size="10.5" fill="#475569" class="svg-mono">src/auth.rs</text>
+            <text x="535" y="173" text-anchor="middle" font-size="11.5" font-weight="700" fill="#0f172a">Web UI / Auth</text>
+            <text x="535" y="190" text-anchor="middle" font-size="10" fill="#475569" class="svg-mono">webui.rs · auth.rs</text>
 
             <rect x="608" y="154" width="126" height="46" rx="4" fill="#f8fafc" stroke="#cbd5e1"/>
             <text x="671" y="173" text-anchor="middle" font-size="11.5" font-weight="700" fill="#0f172a">Log &amp; Panic Hook</text>
@@ -342,8 +343,8 @@
 
             <rect x="780" y="14" width="192" height="118" rx="6" fill="#ffffff" stroke="#334155" stroke-width="1.5"/>
             <text x="876" y="40" text-anchor="middle" font-size="13.5" font-weight="700" fill="#0f172a">SQLite (sqlx)</text>
-            <text x="876" y="62" text-anchor="middle" font-size="11" fill="#475569" class="svg-mono">users / pre_auth_keys</text>
-            <text x="876" y="82" text-anchor="middle" font-size="11" fill="#475569" class="svg-mono">nodes / routes</text>
+            <text x="876" y="61" text-anchor="middle" font-size="11" fill="#475569" class="svg-mono">users / pre_auth_keys</text>
+            <text x="876" y="80" text-anchor="middle" font-size="11" fill="#475569" class="svg-mono">api_keys / nodes / routes</text>
             <text x="876" y="106" text-anchor="middle" font-size="10.5" fill="#64748b">100.64.0.0/10 + IPv6</text>
 
             <rect x="780" y="146" width="192" height="122" rx="6" fill="#ffffff" stroke="#334155" stroke-width="1.5"/>
@@ -351,7 +352,7 @@
             <text x="876" y="194" text-anchor="middle" font-size="11" fill="#475569" class="svg-mono">config.yaml</text>
             <text x="876" y="214" text-anchor="middle" font-size="11" fill="#475569" class="svg-mono">noise_private.key</text>
             <text x="876" y="234" text-anchor="middle" font-size="11" fill="#475569" class="svg-mono">acl.json (HuJSON)</text>
-            <text x="876" y="254" text-anchor="middle" font-size="11" fill="#475569" class="svg-mono">DERPMap (URL/Local)</text>
+            <text x="876" y="254" text-anchor="middle" font-size="11" fill="#475569" class="svg-mono">derp.yaml (DERPMap)</text>
           </svg>
           <div class="diagram-caption">図 1-1: Tailscale Client・Caddy・headscale-rs 論理コンポーネント構成</div>
         </div>
@@ -466,16 +467,18 @@
             <tr><th>ファイル</th><th>責務</th></tr>
           </thead>
           <tbody>
-            <tr><td><code>src/main.rs</code></td><td>CLI（<code>serve</code>, <code>users</code>, <code>nodes</code>, <code>preauthkeys</code>, <code>routes</code>）、グローバルパニックフック（<code>install_panic_hook</code>）、E2E テスト</td></tr>
-            <tr><td><code>src/config.rs</code></td><td><code>config.yaml</code> 読み込み（<code>server_url</code>, <code>listen_addr</code>, <code>db_path</code>, <code>noise_private_key_path</code>, <code>acl_policy_path</code>, <code>ip_prefixes</code>, <code>dns</code>, <code>derp</code>）</td></tr>
-            <tr><td><code>src/db.rs</code></td><td>SQLite 接続・マイグレーション（<code>users</code>, <code>pre_auth_keys</code>, <code>nodes</code>, <code>routes</code>）、PreAuthKey 検証/消費、IP 採番、ルート承認</td></tr>
+            <tr><td><code>src/main.rs</code></td><td>CLI（<code>serve</code>, <code>users</code>, <code>nodes</code>, <code>preauthkeys</code>, <code>apikeys</code>, <code>routes</code>）、グローバルパニックフック（<code>install_panic_hook</code>）、E2E テスト</td></tr>
+            <tr><td><code>src/config.rs</code></td><td><code>config.yaml</code> 読み込み（<code>server_url</code>, <code>listen_addr</code>, <code>db_path</code>, <code>noise_private_key_path</code>, <code>acl_policy_path</code>, <code>ip_prefixes</code>, <code>dns</code>, <code>derp</code>, <code>web_login</code>, <code>api_auth</code>, <code>embedded_derp</code>）</td></tr>
+            <tr><td><code>src/db.rs</code></td><td>SQLite 接続・マイグレーション（<code>users</code>, <code>pre_auth_keys</code>, <code>api_keys</code>, <code>nodes</code>, <code>routes</code>）、PreAuthKey 検証/消費、IP 採番、ルート承認</td></tr>
             <tr><td><code>src/crypto.rs</code></td><td>X25519 Noise 鍵ペア生成・永続化・Diffie-Hellman</td></tr>
             <tr><td><code>src/noise.rs</code></td><td>TS2021 <code>Noise_IK_25519_ChaChaPoly_BLAKE2s</code> ハンドシェイクと <code>AsyncRead</code>/<code>AsyncWrite</code> 暗号化ストリーム</td></tr>
             <tr><td><code>src/auth.rs</code></td><td>Web ログイン保留認証ストア <code>PendingAuthStore</code>（TTL 10 分、<code>watch</code> チャネルによる <code>Followup</code> 即時起床）</td></tr>
             <tr><td><code>src/ts2021.rs</code></td><td><code>POST /ts2021</code> Upgrade → HTTP/2 サーバー、<code>/machine/register</code>、<code>/machine/map</code>（4B LE＋zstd＋50s KeepAlive＋ルート配布）</td></tr>
             <tr><td><code>src/derp.rs</code></td><td>リモート URL＋ローカル YAML/JSON DERPMap マージ・バックグラウンド定期更新・ブロードキャスト</td></tr>
+            <tr><td><code>src/derp_server.rs</code></td><td>Embedded DERP v2（<code>/derp</code>, <code>/derp/latency-check</code>、NaCl <code>crypto_box</code>）および RFC 5389 STUN</td></tr>
             <tr><td><code>src/acl.rs</code></td><td>UTF-8 安全 HuJSON パーサー、<code>groups</code> / <code>hosts</code> / <code>autogroup:internet</code> 展開、<code>FilterRule</code>・可視ピアフィルタリング</td></tr>
-            <tr><td><code>src/api.rs</code></td><td>外部 HTTP ルーター、<code>X-Forwarded-For</code> 対応全リクエスト前後ログミドルウェア、Web 承認画面、管理 REST API</td></tr>
+            <tr><td><code>src/api.rs</code></td><td>外部 HTTP ルーター、<code>X-Forwarded-For</code> 対応全リクエスト前後ログミドルウェア、Web 承認画面、Bearer API キー認証、管理 REST API（ノード <code>online</code> 状態付き）</td></tr>
+            <tr><td><code>src/webui.rs</code></td><td>ローカル限定・単一ファイルの管理 Web UI（<code>/admin</code>・6 タブ・外部 CDN なし・ライブ <code>online</code> 表示）</td></tr>
             <tr><td><code>Caddyfile</code> / <code>Caddyfile.example</code> / <code>Dockerfile</code> / <code>docker-compose.yml</code></td><td>実稼働 Caddy 自動 TLS 終端設定（3 ドメイン共存）・ワイルドカード例・コンテナ一括起動定義</td></tr>
           </tbody>
         </table>
@@ -775,7 +778,7 @@ curl -i -X DELETE http://127.0.0.1:8085/api/v1/node/2</pre>
             <tr><th>タブ</th><th>主な操作</th><th>対応 API</th></tr>
           </thead>
           <tbody>
-            <tr><td>Nodes</td><td>一覧確認・リネーム・ユーザー移動・有効期限切れ（Expire）・タグ変更・削除</td><td><code>/admin/api/node*</code></td></tr>
+            <tr><td>Nodes</td><td>一覧確認（ライブ <code>online</code> 状態表示）・リネーム・ユーザー移動・有効期限切れ（Expire）・タグ変更・削除</td><td><code>/admin/api/node*</code></td></tr>
             <tr><td>Users</td><td>一覧確認・作成・リネーム・削除</td><td><code>/admin/api/user*</code></td></tr>
             <tr><td>Routes / Exit Node</td><td>広告ルート / Exit Node 一覧・承認 / 無効化・ノード単位一括承認</td><td><code>/admin/api/routes*</code></td></tr>
             <tr><td>PreAuthKeys</td><td>事前認証キー作成・一覧・期限切れ（Expire）</td><td><code>/admin/api/preauthkey*</code></td></tr>
@@ -1817,7 +1820,7 @@ curl http://127.0.0.1:8085/api/v1/policy</pre>
 ├── deploy/
 │   ├── caddy.env.example       # Caddy 環境変数テンプレート
 │   └── caddy.service.example   # systemd ユニットテンプレート
-└── src/                        # Rust ソースコード（合計 7,486 行）
+└── src/                        # Rust ソースコード（合計 7,517 行）
     ├── main.rs                 # エントリーポイント・CLI サブコマンド・サーバー起動
     ├── api.rs                  # 管理 REST API (/api/v1/*, /verify) / 管理 Web UI ルート (/admin*)
     ├── ts2021.rs               # TS2021 (/ts2021, /machine/register, /machine/map)
@@ -1841,10 +1844,10 @@ curl http://127.0.0.1:8085/api/v1/policy</pre>
           <tbody>
             <tr><td><code>src/main.rs</code></td><td>1,206</td><td>起動処理、内蔵 DERP/STUN 初期化、CLI（users / nodes / routes / preauthkeys / apikeys 等）、統合テスト</td></tr>
             <tr><td><code>src/ts2021.rs</code></td><td>1,199</td><td>TS2021 ハンドシェイク、MapResponse 生成、Taildrop（<code>file-sharing</code>）、Hostinfo 保存、Split DNS / ExtraRecords、オンライン状態追跡</td></tr>
-            <tr><td><code>src/api.rs</code></td><td>1,153</td><td>Axum ルーター、<code>/api/v1/*</code>、<code>/admin</code>・<code>/admin/api/*</code>、<code>/verify</code>（derper クライアント検証）、Bearer API キー認証ミドルウェア</td></tr>
+            <tr><td><code>src/api.rs</code></td><td>1,170</td><td>Axum ルーター、<code>/api/v1/*</code>（ノード <code>online</code> 付与）、<code>/admin</code>・<code>/admin/api/*</code>、<code>/verify</code>（derper クライアント検証）、Bearer API キー認証ミドルウェア</td></tr>
             <tr><td><code>src/acl.rs</code></td><td>997</td><td>ACL・<code>tagOwners</code>・<code>grants</code>・<code>ssh</code>・<code>autoApprovers</code>・<code>nodeAttrs</code>・テスト検証エンジン</td></tr>
             <tr><td><code>src/db.rs</code></td><td>839</td><td>SQLite（users / nodes / routes / preauthkeys / api_keys）、自動マイグレーション、エフェメラルノード GC</td></tr>
-            <tr><td><code>src/webui.rs</code></td><td>553</td><td>ライトモード単一ファイル管理 Web UI（Nodes / Users / Routes / PreAuthKeys / API Keys / DERP &amp; ACL）</td></tr>
+            <tr><td><code>src/webui.rs</code></td><td>567</td><td>ライトモード単一ファイル管理 Web UI（Nodes（ライブ <code>online</code> 表示）/ Users / Routes / PreAuthKeys / API Keys / DERP &amp; ACL）</td></tr>
             <tr><td><code>src/noise.rs</code></td><td>523</td><td>Tailscale Noise_IK 暗号化フレーム送受信</td></tr>
             <tr><td><code>src/derp_server.rs</code></td><td>484</td><td>Embedded DERP v2（NaCl <code>crypto_box</code> / <code>frameServerInfo</code>）および RFC 5389 STUN</td></tr>
             <tr><td><code>src/config.rs</code></td><td>216</td><td><code>ApiAuthConfig</code>、<code>EmbeddedDerpConfig</code>、<code>DnsConfig</code>（Split DNS / ExtraRecords）等</td></tr>
@@ -1900,6 +1903,18 @@ curl http://127.0.0.1:8085/api/v1/policy</pre>
             </tr>
           </tbody>
         </table>
+        <pre># derp.yaml（自前 DERP リージョン定義・実物抜粋）
+Regions:
+  "900":
+    RegionID: 900
+    RegionCode: self
+    RegionName: Self-Hosted DERP (vm-nanbjbank)
+    Nodes:
+      - Name: 900a
+        RegionID: 900
+        HostName: hs.btczoa.app
+        DERPPort: 443
+        STUNPort: 3478</pre>
       </section>
 
       <section>
