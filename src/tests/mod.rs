@@ -1,4 +1,8 @@
+mod acl;
 mod api_acl;
+mod derp;
+mod derp_server;
+pub(super) mod noise_client;
 mod ts2021;
 
 pub(super) use crate::*;
@@ -31,10 +35,10 @@ pub(super) fn test_app_state(
         db,
         noise_key,
         derp_map: Arc::new(RwLock::new(None)),
-        acl: Arc::new(RwLock::new(acl::AclEngine::allow_all())),
+        acl: Arc::new(RwLock::new(crate::acl::AclEngine::allow_all())),
         pending_auths,
         online_nodes: Arc::new(RwLock::new(std::collections::HashMap::new())),
-        embedded_derp: derp_server::EmbeddedDerpState::from_noise_key(&NoiseKeypair::generate()),
+        embedded_derp: crate::derp_server::EmbeddedDerpState::from_noise_key(&NoiseKeypair::generate()),
         map_updates_tx,
     })
 }

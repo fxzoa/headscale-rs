@@ -221,7 +221,7 @@ async fn test_advanced_acl_and_split_dns() -> Result<()> {
       ]
     }
     "#;
-    let engine = acl::AclEngine::from_hujson(hujson, None)?;
+    let engine = crate::acl::AclEngine::from_hujson(hujson, None)?;
     assert!(engine.can_own_tag("alice", "tag:server"));
     assert!(!engine.can_own_tag("bob", "tag:server"));
 

@@ -2,8 +2,6 @@ mod eval;
 mod hujson;
 mod types;
 
-#[cfg(test)]
-mod tests;
 
 use anyhow::{Context, Result};
 #[cfg(test)]

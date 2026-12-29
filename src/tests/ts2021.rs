@@ -44,7 +44,7 @@ async fn test_ts2021_e2e_register_and_map() -> Result<()> {
     // 2. Perform POST /ts2021 HTTP/1.1 Upgrade + Noise_IK handshake
     let client_key = NoiseKeypair::generate();
     let (init_bytes, client_eph, sym_state) =
-        noise::test_client::build_client_init(&client_key, &server_key.public, 106)?;
+        super::noise_client::build_client_init(&client_key, &server_key.public, 106)?;
     let init_b64 = BASE64.encode(&init_bytes);
 
     let mut tcp = tokio::net::TcpStream::connect(addr).await?;
@@ -67,7 +67,7 @@ async fn test_ts2021_e2e_register_and_map() -> Result<()> {
     let header_str = String::from_utf8(header_buf)?;
     assert!(header_str.starts_with("HTTP/1.1 101"));
 
-    let noise_conn = noise::test_client::finish_client_handshake(
+    let noise_conn = super::noise_client::finish_client_handshake(
         tcp,
         &client_key,
         &client_eph,
@@ -192,7 +192,7 @@ async fn test_ts2021_web_login_followup() -> Result<()> {
     // Upgrade to Noise + HTTP/2
     let client_key = NoiseKeypair::generate();
     let (init_bytes, client_eph, sym_state) =
-        noise::test_client::build_client_init(&client_key, &server_key.public, 152)?;
+        super::noise_client::build_client_init(&client_key, &server_key.public, 152)?;
     let mut tcp = tokio::net::TcpStream::connect(addr).await?;
     let req_raw = format!(
         "POST /ts2021 HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: {}\r\n{}: {}\r\nContent-Length: 0\r\n\r\n",
@@ -207,7 +207,7 @@ async fn test_ts2021_web_login_followup() -> Result<()> {
         tcp.read_exact(&mut b).await?;
         hdr.push(b[0]);
     }
-    let noise_conn = noise::test_client::finish_client_handshake(
+    let noise_conn = super::noise_client::finish_client_handshake(
         tcp,
         &client_key,
         &client_eph,
@@ -394,7 +394,7 @@ async fn test_ts2021_reauth_required_on_node_key_change() -> Result<()> {
 
     let client_key = NoiseKeypair::generate();
     let (init_bytes, client_eph, sym_state) =
-        noise::test_client::build_client_init(&client_key, &server_key.public, 106)?;
+        super::noise_client::build_client_init(&client_key, &server_key.public, 106)?;
     let init_b64 = BASE64.encode(&init_bytes);
 
     let mut tcp = tokio::net::TcpStream::connect(addr).await?;
@@ -416,7 +416,7 @@ async fn test_ts2021_reauth_required_on_node_key_change() -> Result<()> {
     let header_str = String::from_utf8(header_buf)?;
     assert!(header_str.starts_with("HTTP/1.1 101"));
 
-    let noise_conn = noise::test_client::finish_client_handshake(
+    let noise_conn = super::noise_client::finish_client_handshake(
         tcp,
         &client_key,
         &client_eph,
