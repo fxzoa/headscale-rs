@@ -1,7 +1,9 @@
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
+use ipnet::IpNet;
 use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, SqlitePool, sqlite::SqlitePoolOptions};
+use std::net::{Ipv4Addr, Ipv6Addr};
 
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
 pub struct User {
@@ -43,11 +45,26 @@ pub struct Node {
     pub created_at: DateTime<Utc>,
 }
 
+impl Node {
+    pub fn parsed_tags(&self) -> Vec<String> {
+        serde_json::from_str(&self.tags).unwrap_or_default()
+    }
+
+    pub fn parsed_endpoints(&self) -> Vec<String> {
+        serde_json::from_str(&self.endpoints).unwrap_or_default()
+    }
+
+    pub fn parsed_services(&self) -> Vec<serde_json::Value> {
+        serde_json::from_str(&self.services).unwrap_or_default()
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
 pub struct ApiKey {
     pub id: i64,
     pub prefix: String,
     #[serde(skip_serializing)]
+    #[allow(dead_code)]
     pub hash: String,
     pub expiration: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
@@ -63,9 +80,33 @@ pub struct Route {
     pub created_at: DateTime<Utc>,
 }
 
+const NODE_COLUMNS: &str = "id, machine_key, node_key, disco_key, hostname, given_name, user_id, ipv4, ipv6, endpoints, os, services, tags, ephemeral, expiry, last_seen, created_at";
+
+const DEFAULT_IPV4_PREFIX: &str = "100.64.0.0/10";
+const DEFAULT_IPV6_PREFIX: &str = "fd7a:115c:a1e0::/48";
+
+pub struct UpsertNodeParams<'a> {
+    pub machine_key: &'a str,
+    pub node_key: &'a str,
+    pub disco_key: &'a str,
+    pub hostname: &'a str,
+    pub user_id: i64,
+    pub ephemeral: bool,
+}
+
+pub struct NodeRuntimeUpdate<'a> {
+    pub node_key: Option<&'a str>,
+    pub disco_key: Option<&'a str>,
+    pub hostname: Option<&'a str>,
+    pub endpoints_json: Option<&'a str>,
+    pub os: Option<&'a str>,
+    pub services_json: Option<&'a str>,
+}
+
 #[derive(Clone)]
 pub struct Database {
     pool: SqlitePool,
+    ip_prefixes: Vec<IpNet>,
 }
 
 impl Database {
@@ -80,9 +121,20 @@ impl Database {
             .connect(&url)
             .await
             .with_context(|| format!("failed to connect sqlite: {url}"))?;
-        let db = Self { pool };
+        let ip_prefixes = vec![
+            DEFAULT_IPV4_PREFIX.parse().expect("valid default v4 prefix"),
+            DEFAULT_IPV6_PREFIX.parse().expect("valid default v6 prefix"),
+        ];
+        let db = Self { pool, ip_prefixes };
         db.migrate().await?;
         Ok(db)
+    }
+
+    pub fn with_ip_prefixes(mut self, prefixes: Vec<IpNet>) -> Self {
+        if !prefixes.is_empty() {
+            self.ip_prefixes = prefixes;
+        }
+        self
     }
 
     async fn migrate(&self) -> Result<()> {
@@ -336,18 +388,20 @@ impl Database {
     }
 
     pub async fn validate_and_consume_preauth_key(&self, key: &str) -> Result<Option<PreAuthKey>> {
+        let now = Utc::now();
+        let mut tx = self.pool.begin().await?;
         let Some(pak) = sqlx::query_as::<_, PreAuthKey>(
             "SELECT id, key, user_id, reusable, ephemeral, used, expiration, created_at FROM pre_auth_keys WHERE key = ?",
         )
         .bind(key)
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *tx)
         .await?
         else {
             return Ok(None);
         };
 
         if let Some(exp) = pak.expiration
-            && exp < Utc::now()
+            && exp < now
         {
             return Ok(None);
         }
@@ -355,41 +409,42 @@ impl Database {
             return Ok(None);
         }
 
-        if !pak.used {
-            sqlx::query("UPDATE pre_auth_keys SET used = 1 WHERE id = ?")
-                .bind(pak.id)
-                .execute(&self.pool)
-                .await?;
+        let res = sqlx::query(
+            "UPDATE pre_auth_keys SET used = 1 WHERE id = ? AND (reusable = 1 OR used = 0)",
+        )
+        .bind(pak.id)
+        .execute(&mut *tx)
+        .await?;
+        if res.rows_affected() == 0 {
+            return Ok(None);
         }
+        tx.commit().await?;
         Ok(Some(pak))
     }
 
     pub async fn list_nodes(&self) -> Result<Vec<Node>> {
-        let rows = sqlx::query_as::<_, Node>(
-            "SELECT id, machine_key, node_key, disco_key, hostname, given_name, user_id, ipv4, ipv6, endpoints, os, services, tags, ephemeral, expiry, last_seen, created_at FROM nodes ORDER BY id",
-        )
-        .fetch_all(&self.pool)
-        .await?;
+        let query = format!("SELECT {NODE_COLUMNS} FROM nodes ORDER BY id");
+        let rows = sqlx::query_as::<_, Node>(&query)
+            .fetch_all(&self.pool)
+            .await?;
         Ok(rows)
     }
 
     pub async fn get_node_by_id(&self, node_id: i64) -> Result<Option<Node>> {
-        let row = sqlx::query_as::<_, Node>(
-            "SELECT id, machine_key, node_key, disco_key, hostname, given_name, user_id, ipv4, ipv6, endpoints, os, services, tags, ephemeral, expiry, last_seen, created_at FROM nodes WHERE id = ?",
-        )
-        .bind(node_id)
-        .fetch_optional(&self.pool)
-        .await?;
+        let query = format!("SELECT {NODE_COLUMNS} FROM nodes WHERE id = ?");
+        let row = sqlx::query_as::<_, Node>(&query)
+            .bind(node_id)
+            .fetch_optional(&self.pool)
+            .await?;
         Ok(row)
     }
 
     pub async fn get_node_by_machine_key(&self, machine_key: &str) -> Result<Option<Node>> {
-        let row = sqlx::query_as::<_, Node>(
-            "SELECT id, machine_key, node_key, disco_key, hostname, given_name, user_id, ipv4, ipv6, endpoints, os, services, tags, ephemeral, expiry, last_seen, created_at FROM nodes WHERE machine_key = ?",
-        )
-        .bind(machine_key)
-        .fetch_optional(&self.pool)
-        .await?;
+        let query = format!("SELECT {NODE_COLUMNS} FROM nodes WHERE machine_key = ?");
+        let row = sqlx::query_as::<_, Node>(&query)
+            .bind(machine_key)
+            .fetch_optional(&self.pool)
+            .await?;
         Ok(row)
     }
 
@@ -398,12 +453,11 @@ impl Database {
         if trimmed.is_empty() {
             return Ok(false);
         }
-        let row = sqlx::query_as::<_, Node>(
-            "SELECT id, machine_key, node_key, disco_key, hostname, given_name, user_id, ipv4, ipv6, endpoints, os, services, tags, ephemeral, expiry, last_seen, created_at FROM nodes WHERE node_key = ?",
-        )
-        .bind(trimmed)
-        .fetch_optional(&self.pool)
-        .await?;
+        let query = format!("SELECT {NODE_COLUMNS} FROM nodes WHERE node_key = ?");
+        let row = sqlx::query_as::<_, Node>(&query)
+            .bind(trimmed)
+            .fetch_optional(&self.pool)
+            .await?;
         let Some(node) = row else {
             return Ok(false);
         };
@@ -419,12 +473,47 @@ impl Database {
         let max_id: (i64,) = sqlx::query_as("SELECT COALESCE(MAX(id), 0) FROM nodes")
             .fetch_one(&self.pool)
             .await?;
-        let offset = max_id.0 + 1;
-        let third = (offset / 254) % 255;
-        let fourth = (offset % 254) + 1;
-        let ipv4 = format!("100.64.{third}.{fourth}");
-        let ipv6 = format!("fd7a:115c:a1e0::{offset:x}");
-        Ok((ipv4, ipv6))
+        let offset = (max_id.0 + 1) as u128;
+
+        let v4_net = self
+            .ip_prefixes
+            .iter()
+            .find_map(|p| match p {
+                IpNet::V4(net) => Some(*net),
+                IpNet::V6(_) => None,
+            })
+            .ok_or_else(|| anyhow::anyhow!("no IPv4 prefix configured in ip_prefixes"))?;
+        let v6_net = self
+            .ip_prefixes
+            .iter()
+            .find_map(|p| match p {
+                IpNet::V6(net) => Some(*net),
+                IpNet::V4(_) => None,
+            })
+            .ok_or_else(|| anyhow::anyhow!("no IPv6 prefix configured in ip_prefixes"))?;
+
+        let v4_base = u32::from(v4_net.network());
+        let v4_broadcast = u32::from(v4_net.broadcast());
+        // Preserve legacy first-node offset (.2) while staying derived from the configured prefix.
+        let v4_step = u32::try_from(offset)
+            .ok()
+            .and_then(|o| o.checked_add(1))
+            .ok_or_else(|| anyhow::anyhow!("IPv4 prefix {} exhausted", v4_net))?;
+        let v4_addr = v4_base
+            .checked_add(v4_step)
+            .filter(|&a| a < v4_broadcast)
+            .map(Ipv4Addr::from)
+            .ok_or_else(|| anyhow::anyhow!("IPv4 prefix {} exhausted", v4_net))?;
+
+        let v6_base = u128::from(v6_net.network());
+        let v6_max = u128::from(v6_net.broadcast());
+        let v6_addr = v6_base
+            .checked_add(offset)
+            .filter(|&a| a <= v6_max)
+            .map(Ipv6Addr::from)
+            .ok_or_else(|| anyhow::anyhow!("IPv6 prefix {} exhausted", v6_net))?;
+
+        Ok((v4_addr.to_string(), v6_addr.to_string()))
     }
 
     pub async fn delete_node(&self, node_id: i64) -> Result<bool> {
@@ -516,50 +605,49 @@ impl Database {
         hostname: &str,
         user_id: i64,
     ) -> Result<Node> {
-        self.upsert_node_with_options(machine_key, node_key, disco_key, hostname, user_id, false)
-            .await
+        self.upsert_node_with_options(UpsertNodeParams {
+            machine_key,
+            node_key,
+            disco_key,
+            hostname,
+            user_id,
+            ephemeral: false,
+        })
+        .await
     }
 
-    pub async fn upsert_node_with_options(
-        &self,
-        machine_key: &str,
-        node_key: &str,
-        disco_key: &str,
-        hostname: &str,
-        user_id: i64,
-        ephemeral: bool,
-    ) -> Result<Node> {
-        let clean_hostname = if hostname.trim().is_empty() {
+    pub async fn upsert_node_with_options(&self, params: UpsertNodeParams<'_>) -> Result<Node> {
+        let clean_hostname = if params.hostname.trim().is_empty() {
             "node"
         } else {
-            hostname.trim()
+            params.hostname.trim()
         };
 
-        if let Some(existing) = self.get_node_by_machine_key(machine_key).await? {
+        if let Some(existing) = self.get_node_by_machine_key(params.machine_key).await? {
             let now = Utc::now();
             sqlx::query(
                 "UPDATE nodes SET node_key = ?, disco_key = CASE WHEN ? != '' THEN ? ELSE disco_key END, hostname = ?, user_id = ?, ephemeral = ?, expiry = NULL, last_seen = ? WHERE id = ?",
             )
-            .bind(node_key)
-            .bind(disco_key)
-            .bind(disco_key)
+            .bind(params.node_key)
+            .bind(params.disco_key)
+            .bind(params.disco_key)
             .bind(clean_hostname)
-            .bind(user_id)
-            .bind(ephemeral)
+            .bind(params.user_id)
+            .bind(params.ephemeral)
             .bind(now)
             .bind(existing.id)
             .execute(&self.pool)
             .await?;
             return Ok(Node {
-                node_key: node_key.to_string(),
-                disco_key: if disco_key.is_empty() {
+                node_key: params.node_key.to_string(),
+                disco_key: if params.disco_key.is_empty() {
                     existing.disco_key
                 } else {
-                    disco_key.to_string()
+                    params.disco_key.to_string()
                 },
                 hostname: clean_hostname.to_string(),
-                user_id,
-                ephemeral,
+                user_id: params.user_id,
+                ephemeral: params.ephemeral,
                 expiry: None,
                 last_seen: now,
                 ..existing
@@ -571,15 +659,15 @@ impl Database {
         let res = sqlx::query(
             "INSERT INTO nodes (machine_key, node_key, disco_key, hostname, given_name, user_id, ipv4, ipv6, endpoints, os, services, tags, ephemeral, expiry, last_seen, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '[]', '', '[]', '[]', ?, NULL, ?, ?)",
         )
-        .bind(machine_key)
-        .bind(node_key)
-        .bind(disco_key)
+        .bind(params.machine_key)
+        .bind(params.node_key)
+        .bind(params.disco_key)
         .bind(clean_hostname)
         .bind(clean_hostname)
-        .bind(user_id)
+        .bind(params.user_id)
         .bind(&ipv4)
         .bind(&ipv6)
-        .bind(ephemeral)
+        .bind(params.ephemeral)
         .bind(now)
         .bind(now)
         .execute(&self.pool)
@@ -587,19 +675,19 @@ impl Database {
 
         Ok(Node {
             id: res.last_insert_rowid(),
-            machine_key: machine_key.to_string(),
-            node_key: node_key.to_string(),
-            disco_key: disco_key.to_string(),
+            machine_key: params.machine_key.to_string(),
+            node_key: params.node_key.to_string(),
+            disco_key: params.disco_key.to_string(),
             hostname: clean_hostname.to_string(),
             given_name: clean_hostname.to_string(),
-            user_id,
+            user_id: params.user_id,
             ipv4,
             ipv6,
             endpoints: "[]".to_string(),
             os: String::new(),
             services: "[]".to_string(),
             tags: "[]".to_string(),
-            ephemeral,
+            ephemeral: params.ephemeral,
             expiry: None,
             last_seen: now,
             created_at: now,
@@ -672,47 +760,49 @@ impl Database {
     }
 
     pub async fn validate_api_key_hash(&self, hash_hex: &str) -> Result<bool> {
-        let rows = self.list_api_keys().await?;
         let now = Utc::now();
-        for ak in rows {
-            if let Some(exp) = ak.expiration
-                && exp <= now
-            {
-                continue;
-            }
-            if ak.hash == hash_hex {
-                return Ok(true);
-            }
-        }
-        Ok(false)
+        let row: Option<(i64,)> = sqlx::query_as(
+            "SELECT 1 FROM api_keys WHERE hash = ? AND (expiration IS NULL OR expiration > ?) LIMIT 1",
+        )
+        .bind(hash_hex)
+        .bind(now)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.is_some())
     }
 
     pub async fn update_node_runtime(
         &self,
         node_id: i64,
-        node_key: Option<&str>,
-        disco_key: Option<&str>,
-        hostname: Option<&str>,
-        endpoints_json: Option<&str>,
-        os: Option<&str>,
-        services_json: Option<&str>,
+        update: NodeRuntimeUpdate<'_>,
     ) -> Result<Option<Node>> {
-        let Some(existing) = sqlx::query_as::<_, Node>(
-            "SELECT id, machine_key, node_key, disco_key, hostname, given_name, user_id, ipv4, ipv6, endpoints, os, services, tags, ephemeral, expiry, last_seen, created_at FROM nodes WHERE id = ?",
-        )
-        .bind(node_id)
-        .fetch_optional(&self.pool)
-        .await?
+        let query = format!("SELECT {NODE_COLUMNS} FROM nodes WHERE id = ?");
+        let Some(existing) = sqlx::query_as::<_, Node>(&query)
+            .bind(node_id)
+            .fetch_optional(&self.pool)
+            .await?
         else {
             return Ok(None);
         };
 
-        let new_node_key = node_key.filter(|s| !s.is_empty()).unwrap_or(&existing.node_key);
-        let new_disco_key = disco_key.filter(|s| !s.is_empty()).unwrap_or(&existing.disco_key);
-        let new_hostname = hostname.filter(|s| !s.is_empty()).unwrap_or(&existing.hostname);
-        let new_endpoints = endpoints_json.unwrap_or(&existing.endpoints);
-        let new_os = os.filter(|s| !s.is_empty()).unwrap_or(&existing.os);
-        let new_services = services_json.unwrap_or(&existing.services);
+        let new_node_key = update
+            .node_key
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&existing.node_key);
+        let new_disco_key = update
+            .disco_key
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&existing.disco_key);
+        let new_hostname = update
+            .hostname
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&existing.hostname);
+        let new_endpoints = update.endpoints_json.unwrap_or(&existing.endpoints);
+        let new_os = update
+            .os
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&existing.os);
+        let new_services = update.services_json.unwrap_or(&existing.services);
         let now = Utc::now();
 
         sqlx::query(

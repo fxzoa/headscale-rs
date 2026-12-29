@@ -36,7 +36,7 @@ pub async fn load_merged_derp_map(cfg: &DerpConfig) -> Option<Value> {
     }
 
     for path_str in &cfg.paths {
-        match load_local_derp_file(Path::new(path_str)) {
+        match load_local_derp_file(Path::new(path_str)).await {
             Ok(doc) => {
                 let count = merge_regions(&mut merged_regions, &doc);
                 tracing::info!(path = %path_str, regions = count, "loaded local custom DERP map");
@@ -56,8 +56,8 @@ pub async fn load_merged_derp_map(cfg: &DerpConfig) -> Option<Value> {
     Some(Value::Object(root))
 }
 
-fn load_local_derp_file(path: &Path) -> anyhow::Result<Value> {
-    let raw = std::fs::read_to_string(path)?;
+async fn load_local_derp_file(path: &Path) -> anyhow::Result<Value> {
+    let raw = tokio::fs::read_to_string(path).await?;
     // YAML 1.2 is a superset of JSON, so serde_yaml handles both .yaml and .json DERP maps.
     let val: Value = serde_yaml::from_str(&raw)?;
     Ok(val)

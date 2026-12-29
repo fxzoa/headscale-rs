@@ -8,6 +8,7 @@ mod derp;
 mod derp_server;
 mod noise;
 mod ts2021;
+mod web_login;
 mod webui;
 
 use anyhow::Result;
@@ -156,241 +157,252 @@ async fn main() -> Result<()> {
 
     let cli = Cli::parse();
     let cfg = Config::load(&cli.config)?;
-    let db = Database::connect(&cfg.db_path).await?;
+    let db = Database::connect(&cfg.db_path)
+        .await?
+        .with_ip_prefixes(cfg.ip_prefixes.clone());
 
     match cli.command {
-        Commands::Serve => {
-            let noise_key =
-                NoiseKeypair::load_or_generate(std::path::Path::new(&cfg.noise_private_key_path))?;
-            let initial_derp = derp::load_merged_derp_map(&cfg.derp).await;
-            let initial_derp = derp_server::inject_embedded_derp_region(
-                initial_derp,
-                &cfg.embedded_derp,
-                &cfg.server_url,
-            );
-            let embedded_derp = derp_server::EmbeddedDerpState::from_noise_key(&noise_key);
-            if cfg.embedded_derp.enabled && cfg.embedded_derp.stun_enabled {
-                derp_server::spawn_stun_server(cfg.embedded_derp.stun_port);
-            }
-            let acl_engine = acl::AclEngine::load_optional(cfg.acl_policy_path.as_deref())?;
-            let addr = cfg.listen_addr.clone();
-            let derp_cfg = cfg.derp.clone();
-            let (map_updates_tx, _) = broadcast::channel(64);
-            let derp_map = Arc::new(RwLock::new(initial_derp));
-            derp::spawn_derp_updater(derp_cfg, derp_map.clone(), map_updates_tx.clone());
-            let cfg_web_login_active = cfg.web_login.is_active();
-            let state = Arc::new(AppState {
-                config: cfg,
-                db,
-                noise_key,
-                derp_map,
-                acl: Arc::new(RwLock::new(acl_engine)),
-                pending_auths: Arc::new(auth::PendingAuthStore::new()),
-            online_nodes: Arc::new(RwLock::new(std::collections::HashMap::new())),
-                embedded_derp,
-                map_updates_tx,
-            });
-            let app = api::router(state);
-            let listener = tokio::net::TcpListener::bind(&addr).await?;
-            tracing::info!(
-                listen_addr = %addr,
-                web_login_active = cfg_web_login_active,
-                "headscale-rs listening"
-            );
-            axum::serve(listener, app).await?;
-        }
-        Commands::Users { action } => match action {
-            UserCommands::Create { name } => {
-                let user = db.create_user(&name).await?;
-                println!("User created: {} (id={})", user.name, user.id);
-            }
-            UserCommands::List => {
-                for u in db.list_users().await? {
-                    println!("{}\t{}\t{}", u.id, u.name, u.created_at);
-                }
-            }
-            UserCommands::Rename { id, name } => {
-                match db.rename_user(id, &name).await? {
-                    Some(u) => println!("User renamed: id={} name={}", u.id, u.name),
-                    None => anyhow::bail!("user not found: {id}"),
-                }
-            }
-            UserCommands::Delete { id } => {
-                if db.delete_user(id).await? {
-                    println!("User deleted: id={id}");
-                } else {
-                    anyhow::bail!("user not found: {id}");
-                }
-            }
-        },
-        Commands::Nodes { action } => match action {
-            NodeCommands::List => {
-                for n in db.list_nodes().await? {
-                    let exp = n
-                        .expiry
-                        .map(|e| e.to_rfc3339())
-                        .unwrap_or_else(|| "-".to_string());
-                    println!(
-                        "{}\t{}\t{}\t{}\tuser={}\tephemeral={}\texpiry={}",
-                        n.id, n.given_name, n.ipv4, n.ipv6, n.user_id, n.ephemeral, exp
-                    );
-                }
-            }
-            NodeCommands::Delete { id } => {
-                if db.delete_node(id).await? {
-                    println!("Node deleted: id={id}");
-                } else {
-                    anyhow::bail!("node not found: {id}");
-                }
-            }
-            NodeCommands::Rename { id, name } => {
-                match db.rename_node(id, &name).await? {
-                    Some(n) => println!("Node renamed: id={} given_name={}", n.id, n.given_name),
-                    None => anyhow::bail!("node not found: {id}"),
-                }
-            }
-            NodeCommands::Move { id, user } => {
-                let u = db
-                    .get_user_by_name(&user)
-                    .await?
-                    .ok_or_else(|| anyhow::anyhow!("user not found: {user}"))?;
-                match db.move_node(id, u.id).await? {
-                    Some(n) => println!("Node moved: id={} user={} (id={})", n.id, u.name, u.id),
-                    None => anyhow::bail!("node not found: {id}"),
-                }
-            }
-            NodeCommands::Expire { id } => {
-                match db.set_node_expiry(id, Some(chrono::Utc::now())).await? {
-                    Some(n) => println!("Node expired: id={} hostname={}", n.id, n.hostname),
-                    None => anyhow::bail!("node not found: {id}"),
-                }
-            }
-            NodeCommands::Tag { id, tags } => {
-                let Some(node) = db.get_node_by_id(id).await? else {
-                    anyhow::bail!("node not found: {id}");
-                };
-                let user = db.get_user_by_id(node.user_id).await?;
-                let user_name = user.as_ref().map(|u| u.name.as_str()).unwrap_or("");
-                let acl_engine = acl::AclEngine::load_optional(cfg.acl_policy_path.as_deref())?;
-                for t in &tags {
-                    if !t.starts_with("tag:") {
-                        anyhow::bail!("tag must start with 'tag:': {t}");
-                    }
-                    if !acl_engine.can_own_tag(user_name, t) {
-                        anyhow::bail!("user '{user_name}' is not allowed to own {t}");
-                    }
-                }
-                if let Some(n) = db.set_node_tags(id, &tags).await? {
-                    println!("Node tagged: id={} tags={}", n.id, n.tags);
-                }
-            }
-        },
-        Commands::Preauthkeys { action } => match action {
-            PreAuthCommands::Create {
-                user,
-                reusable,
-                ephemeral,
-                expiration_secs,
-            } => {
-                let u = db
-                    .get_user_by_name(&user)
-                    .await?
-                    .ok_or_else(|| anyhow::anyhow!("user not found: {user}"))?;
-                let mut raw = [0u8; 24];
-                rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut raw);
-                let key = format!("hskey-auth-{}", hex::encode(raw));
-                let expiration =
-                    expiration_secs.map(|s| chrono::Utc::now() + chrono::Duration::seconds(s));
-                let pak = db
-                    .create_preauth_key(u.id, &key, reusable, ephemeral, expiration)
-                    .await?;
-                println!("{}", pak.key);
-            }
-            PreAuthCommands::List { user } => {
-                let uid = if let Some(uname) = user {
-                    Some(
-                        db.get_user_by_name(&uname)
-                            .await?
-                            .ok_or_else(|| anyhow::anyhow!("user not found: {uname}"))?
-                            .id,
-                    )
-                } else {
-                    None
-                };
-                for p in db.list_preauth_keys(uid).await? {
-                    let exp = p
-                        .expiration
-                        .map(|e| e.to_rfc3339())
-                        .unwrap_or_else(|| "-".to_string());
-                    println!(
-                        "{}\t{}\tuser={}\treusable={}\tephemeral={}\tused={}\texpiry={}",
-                        p.id, p.key, p.user_id, p.reusable, p.ephemeral, p.used, exp
-                    );
-                }
-            }
-            PreAuthCommands::Expire { id_or_key } => {
-                match db.expire_preauth_key(&id_or_key).await? {
-                    Some(p) => println!("PreAuthKey expired: id={} key={}", p.id, p.key),
-                    None => anyhow::bail!("preauth key not found: {id_or_key}"),
-                }
-            }
-        },
-        Commands::Apikeys { action } => match action {
-            ApiKeyCommands::Create { expiration_secs } => {
-                let expiration =
-                    expiration_secs.map(|s| chrono::Utc::now() + chrono::Duration::seconds(s));
-                let (prefix, plaintext, hash) = api::generate_api_key_pair();
-                let ak = db.create_api_key(&prefix, &hash, expiration).await?;
-                println!("prefix={}\tid={}", ak.prefix, ak.id);
-                println!("{plaintext}");
-            }
-            ApiKeyCommands::List => {
-                for ak in db.list_api_keys().await? {
-                    let exp = ak
-                        .expiration
-                        .map(|e| e.to_rfc3339())
-                        .unwrap_or_else(|| "-".to_string());
-                    println!(
-                        "{}\t{}\texpiry={}\tcreated={}",
-                        ak.id, ak.prefix, exp, ak.created_at
-                    );
-                }
-            }
-            ApiKeyCommands::Expire { id_or_prefix } => {
-                match db.expire_api_key(&id_or_prefix).await? {
-                    Some(ak) => println!("API key expired: id={} prefix={}", ak.id, ak.prefix),
-                    None => anyhow::bail!("api key not found: {id_or_prefix}"),
-                }
-            }
-        },
-        Commands::Routes { action } => match action {
-            RouteCommands::List => {
-                for r in db.list_routes().await? {
-                    println!(
-                        "{}\tnode={}\t{}\tadvertised={}\tenabled={}",
-                        r.id, r.node_id, r.prefix, r.advertised, r.enabled
-                    );
-                }
-            }
-            RouteCommands::Enable { id } => {
-                match db.set_route_enabled(id, true).await? {
-                    Some(r) => println!("Route enabled: id={} node={} {}", r.id, r.node_id, r.prefix),
-                    None => anyhow::bail!("route not found: {id}"),
-                }
-            }
-            RouteCommands::Disable { id } => {
-                match db.set_route_enabled(id, false).await? {
-                    Some(r) => println!("Route disabled: id={} node={} {}", r.id, r.node_id, r.prefix),
-                    None => anyhow::bail!("route not found: {id}"),
-                }
-            }
-            RouteCommands::EnableNode { node_id } => {
-                let count = db.set_node_routes_enabled(node_id, true).await?;
-                println!("Enabled {count} advertised route(s) for node {node_id}");
-            }
-        },
+        Commands::Serve => run_serve(cfg, db).await?,
+        Commands::Users { action } => handle_users_cmd(&db, action).await?,
+        Commands::Nodes { action } => handle_nodes_cmd(&cfg, &db, action).await?,
+        Commands::Preauthkeys { action } => handle_preauthkeys_cmd(&db, action).await?,
+        Commands::Apikeys { action } => handle_apikeys_cmd(&db, action).await?,
+        Commands::Routes { action } => handle_routes_cmd(&db, action).await?,
     }
 
+    Ok(())
+}
+
+async fn run_serve(cfg: Config, db: Database) -> Result<()> {
+    let noise_key =
+        NoiseKeypair::load_or_generate(std::path::Path::new(&cfg.noise_private_key_path))?;
+    let initial_derp = derp::load_merged_derp_map(&cfg.derp).await;
+    let initial_derp = derp_server::inject_embedded_derp_region(
+        initial_derp,
+        &cfg.embedded_derp,
+        &cfg.server_url,
+    );
+    let embedded_derp = derp_server::EmbeddedDerpState::from_noise_key(&noise_key);
+    if cfg.embedded_derp.enabled && cfg.embedded_derp.stun_enabled {
+        derp_server::spawn_stun_server(cfg.embedded_derp.stun_port);
+    }
+    let acl_engine = acl::AclEngine::load_optional(cfg.acl_policy_path.as_deref())?;
+    let addr = cfg.listen_addr.clone();
+    let derp_cfg = cfg.derp.clone();
+    let (map_updates_tx, _) = broadcast::channel(64);
+    let derp_map = Arc::new(RwLock::new(initial_derp));
+    derp::spawn_derp_updater(derp_cfg, derp_map.clone(), map_updates_tx.clone());
+    let cfg_web_login_active = cfg.web_login.is_active();
+    let state = Arc::new(AppState {
+        config: cfg,
+        db,
+        noise_key,
+        derp_map,
+        acl: Arc::new(RwLock::new(acl_engine)),
+        pending_auths: Arc::new(auth::PendingAuthStore::new()),
+        online_nodes: Arc::new(RwLock::new(std::collections::HashMap::new())),
+        embedded_derp,
+        map_updates_tx,
+    });
+    let app = api::router(state);
+    let listener = tokio::net::TcpListener::bind(&addr).await?;
+    tracing::info!(
+        listen_addr = %addr,
+        web_login_active = cfg_web_login_active,
+        "headscale-rs listening"
+    );
+    axum::serve(listener, app).await?;
+    Ok(())
+}
+
+async fn handle_users_cmd(db: &Database, action: UserCommands) -> Result<()> {
+    match action {
+        UserCommands::Create { name } => {
+            let user = db.create_user(&name).await?;
+            println!("User created: {} (id={})", user.name, user.id);
+        }
+        UserCommands::List => {
+            for u in db.list_users().await? {
+                println!("{}\t{}\t{}", u.id, u.name, u.created_at);
+            }
+        }
+        UserCommands::Rename { id, name } => match db.rename_user(id, &name).await? {
+            Some(u) => println!("User renamed: id={} name={}", u.id, u.name),
+            None => anyhow::bail!("user not found: {id}"),
+        },
+        UserCommands::Delete { id } => {
+            if db.delete_user(id).await? {
+                println!("User deleted: id={id}");
+            } else {
+                anyhow::bail!("user not found: {id}");
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn handle_nodes_cmd(cfg: &Config, db: &Database, action: NodeCommands) -> Result<()> {
+    match action {
+        NodeCommands::List => {
+            for n in db.list_nodes().await? {
+                let exp = n
+                    .expiry
+                    .map(|e| e.to_rfc3339())
+                    .unwrap_or_else(|| "-".to_string());
+                println!(
+                    "{}\t{}\t{}\t{}\tuser={}\tephemeral={}\texpiry={}",
+                    n.id, n.given_name, n.ipv4, n.ipv6, n.user_id, n.ephemeral, exp
+                );
+            }
+        }
+        NodeCommands::Delete { id } => {
+            if db.delete_node(id).await? {
+                println!("Node deleted: id={id}");
+            } else {
+                anyhow::bail!("node not found: {id}");
+            }
+        }
+        NodeCommands::Rename { id, name } => match db.rename_node(id, &name).await? {
+            Some(n) => println!("Node renamed: id={} given_name={}", n.id, n.given_name),
+            None => anyhow::bail!("node not found: {id}"),
+        },
+        NodeCommands::Move { id, user } => {
+            let u = db
+                .get_user_by_name(&user)
+                .await?
+                .ok_or_else(|| anyhow::anyhow!("user not found: {user}"))?;
+            match db.move_node(id, u.id).await? {
+                Some(_) => println!("Node moved: id={id} user={} (id={})", u.name, u.id),
+                None => anyhow::bail!("node not found: {id}"),
+            }
+        }
+        NodeCommands::Expire { id } => {
+            match db.set_node_expiry(id, Some(chrono::Utc::now())).await? {
+                Some(n) => println!("Node expired: id={} hostname={}", n.id, n.hostname),
+                None => anyhow::bail!("node not found: {id}"),
+            }
+        }
+        NodeCommands::Tag { id, tags } => {
+            let Some(node) = db.get_node_by_id(id).await? else {
+                anyhow::bail!("node not found: {id}");
+            };
+            let user = db.get_user_by_id(node.user_id).await?;
+            let user_name = user.as_ref().map(|u| u.name.as_str()).unwrap_or("");
+            let acl_engine = acl::AclEngine::load_optional(cfg.acl_policy_path.as_deref())?;
+            if let Err(err) = api::validate_node_tags(&acl_engine, user_name, &tags) {
+                anyhow::bail!("{err}");
+            }
+            if let Some(n) = db.set_node_tags(id, &tags).await? {
+                println!("Node tagged: id={} tags={}", n.id, n.tags);
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn handle_preauthkeys_cmd(db: &Database, action: PreAuthCommands) -> Result<()> {
+    match action {
+        PreAuthCommands::Create {
+            user,
+            reusable,
+            ephemeral,
+            expiration_secs,
+        } => {
+            let u = db
+                .get_user_by_name(&user)
+                .await?
+                .ok_or_else(|| anyhow::anyhow!("user not found: {user}"))?;
+            let key = api::generate_preauth_key();
+            let expiration =
+                expiration_secs.map(|s| chrono::Utc::now() + chrono::Duration::seconds(s));
+            let pak = db
+                .create_preauth_key(u.id, &key, reusable, ephemeral, expiration)
+                .await?;
+            println!("{}", pak.key);
+        }
+        PreAuthCommands::List { user } => {
+            let uid = if let Some(uname) = user {
+                Some(
+                    db.get_user_by_name(&uname)
+                        .await?
+                        .ok_or_else(|| anyhow::anyhow!("user not found: {uname}"))?
+                        .id,
+                )
+            } else {
+                None
+            };
+            for p in db.list_preauth_keys(uid).await? {
+                let exp = p
+                    .expiration
+                    .map(|e| e.to_rfc3339())
+                    .unwrap_or_else(|| "-".to_string());
+                println!(
+                    "{}\t{}\tuser={}\treusable={}\tephemeral={}\tused={}\texpiry={}",
+                    p.id, p.key, p.user_id, p.reusable, p.ephemeral, p.used, exp
+                );
+            }
+        }
+        PreAuthCommands::Expire { id_or_key } => match db.expire_preauth_key(&id_or_key).await? {
+            Some(p) => println!("PreAuthKey expired: id={} key={}", p.id, p.key),
+            None => anyhow::bail!("preauth key not found: {id_or_key}"),
+        },
+    }
+    Ok(())
+}
+
+async fn handle_apikeys_cmd(db: &Database, action: ApiKeyCommands) -> Result<()> {
+    match action {
+        ApiKeyCommands::Create { expiration_secs } => {
+            let expiration =
+                expiration_secs.map(|s| chrono::Utc::now() + chrono::Duration::seconds(s));
+            let (prefix, plaintext, hash) = api::generate_api_key_pair();
+            let ak = db.create_api_key(&prefix, &hash, expiration).await?;
+            println!("prefix={}\tid={}", ak.prefix, ak.id);
+            println!("{plaintext}");
+        }
+        ApiKeyCommands::List => {
+            for ak in db.list_api_keys().await? {
+                let exp = ak
+                    .expiration
+                    .map(|e| e.to_rfc3339())
+                    .unwrap_or_else(|| "-".to_string());
+                println!(
+                    "{}\t{}\texpiry={}\tcreated={}",
+                    ak.id, ak.prefix, exp, ak.created_at
+                );
+            }
+        }
+        ApiKeyCommands::Expire { id_or_prefix } => match db.expire_api_key(&id_or_prefix).await? {
+            Some(ak) => println!("API key expired: id={} prefix={}", ak.id, ak.prefix),
+            None => anyhow::bail!("api key not found: {id_or_prefix}"),
+        },
+    }
+    Ok(())
+}
+
+async fn handle_routes_cmd(db: &Database, action: RouteCommands) -> Result<()> {
+    match action {
+        RouteCommands::List => {
+            for r in db.list_routes().await? {
+                println!(
+                    "{}\tnode={}\t{}\tadvertised={}\tenabled={}",
+                    r.id, r.node_id, r.prefix, r.advertised, r.enabled
+                );
+            }
+        }
+        RouteCommands::Enable { id } => match db.set_route_enabled(id, true).await? {
+            Some(r) => println!("Route enabled: id={} node={} {}", r.id, r.node_id, r.prefix),
+            None => anyhow::bail!("route not found: {id}"),
+        },
+        RouteCommands::Disable { id } => match db.set_route_enabled(id, false).await? {
+            Some(r) => println!("Route disabled: id={} node={} {}", r.id, r.node_id, r.prefix),
+            None => anyhow::bail!("route not found: {id}"),
+        },
+        RouteCommands::EnableNode { node_id } => {
+            let count = db.set_node_routes_enabled(node_id, true).await?;
+            println!("Enabled {count} advertised route(s) for node {node_id}");
+        }
+    }
     Ok(())
 }
 
@@ -420,6 +432,26 @@ mod tests {
         Ok(())
     }
 
+    fn test_app_state(
+        config: Config,
+        db: Database,
+        noise_key: NoiseKeypair,
+        pending_auths: Arc<auth::PendingAuthStore>,
+        map_updates_tx: broadcast::Sender<()>,
+    ) -> Arc<AppState> {
+        Arc::new(AppState {
+            config,
+            db,
+            noise_key,
+            derp_map: Arc::new(RwLock::new(None)),
+            acl: Arc::new(RwLock::new(acl::AclEngine::allow_all())),
+            pending_auths,
+            online_nodes: Arc::new(RwLock::new(std::collections::HashMap::new())),
+            embedded_derp: derp_server::EmbeddedDerpState::from_noise_key(&NoiseKeypair::generate()),
+            map_updates_tx,
+        })
+    }
+
     #[tokio::test]
     async fn test_ts2021_e2e_register_and_map() -> Result<()> {
         let db = Database::connect(":memory:").await?;
@@ -430,17 +462,13 @@ mod tests {
 
         let server_key = NoiseKeypair::generate();
         let (map_updates_tx, _) = broadcast::channel(16);
-        let state = Arc::new(AppState {
-            config: Config::default(),
-            db: db.clone(),
-            noise_key: server_key.clone(),
-            derp_map: Arc::new(RwLock::new(None)),
-            acl: Arc::new(RwLock::new(acl::AclEngine::allow_all())),
-            pending_auths: Arc::new(auth::PendingAuthStore::new()),
-            online_nodes: Arc::new(RwLock::new(std::collections::HashMap::new())),
-            embedded_derp: derp_server::EmbeddedDerpState::from_noise_key(&NoiseKeypair::generate()),
+        let state = test_app_state(
+            Config::default(),
+            db.clone(),
+            server_key.clone(),
+            Arc::new(auth::PendingAuthStore::new()),
             map_updates_tx,
-        });
+        );
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let addr = listener.local_addr()?;
@@ -593,17 +621,13 @@ mod tests {
         cfg.web_login.allow_user_creation = false;
 
         let (map_updates_tx, _) = broadcast::channel(16);
-        let state = Arc::new(AppState {
-            config: cfg,
-            db: db.clone(),
-            noise_key: server_key.clone(),
-            derp_map: Arc::new(RwLock::new(None)),
-            acl: Arc::new(RwLock::new(acl::AclEngine::allow_all())),
-            pending_auths: Arc::new(auth::PendingAuthStore::new()),
-            online_nodes: Arc::new(RwLock::new(std::collections::HashMap::new())),
-            embedded_derp: derp_server::EmbeddedDerpState::from_noise_key(&NoiseKeypair::generate()),
+        let state = test_app_state(
+            cfg,
+            db.clone(),
+            server_key.clone(),
+            Arc::new(auth::PendingAuthStore::new()),
             map_updates_tx,
-        });
+        );
 
         let server_task = tokio::spawn(async move {
             let _ = axum::serve(listener, api::router(state)).await;
@@ -749,17 +773,13 @@ mod tests {
             .await;
 
         let (map_updates_tx, _) = broadcast::channel(4);
-        let state = Arc::new(AppState {
-            config: cfg,
-            db: db.clone(),
-            noise_key: NoiseKeypair::generate(),
-            derp_map: Arc::new(RwLock::new(None)),
-            acl: Arc::new(RwLock::new(acl::AclEngine::allow_all())),
+        let state = test_app_state(
+            cfg,
+            db.clone(),
+            NoiseKeypair::generate(),
             pending_auths,
-            online_nodes: Arc::new(RwLock::new(std::collections::HashMap::new())),
-            embedded_derp: derp_server::EmbeddedDerpState::from_noise_key(&NoiseKeypair::generate()),
             map_updates_tx,
-        });
+        );
 
         let server_task = tokio::spawn(async move {
             let _ = axum::serve(listener, api::router(state)).await;
@@ -802,17 +822,13 @@ mod tests {
         cfg.server_url = format!("http://{addr}");
 
         let (map_updates_tx, _) = broadcast::channel(8);
-        let state = Arc::new(AppState {
-            config: cfg,
-            db: db.clone(),
-            noise_key: server_key.clone(),
-            derp_map: Arc::new(RwLock::new(None)),
-            acl: Arc::new(RwLock::new(acl::AclEngine::allow_all())),
-            pending_auths: Arc::new(auth::PendingAuthStore::new()),
-            online_nodes: Arc::new(RwLock::new(std::collections::HashMap::new())),
-            embedded_derp: derp_server::EmbeddedDerpState::from_noise_key(&NoiseKeypair::generate()),
+        let state = test_app_state(
+            cfg,
+            db.clone(),
+            server_key.clone(),
+            Arc::new(auth::PendingAuthStore::new()),
             map_updates_tx,
-        });
+        );
 
         let server_task = tokio::spawn(async move {
             let _ = axum::serve(listener, api::router(state)).await;
@@ -957,17 +973,13 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let addr = listener.local_addr()?;
         let (map_updates_tx, mut map_rx) = broadcast::channel(4);
-        let state = Arc::new(AppState {
-            config: Config::default(),
-            db: db.clone(),
-            noise_key: NoiseKeypair::generate(),
-            derp_map: Arc::new(RwLock::new(None)),
-            acl: Arc::new(RwLock::new(acl::AclEngine::allow_all())),
-            pending_auths: Arc::new(auth::PendingAuthStore::new()),
-            online_nodes: Arc::new(RwLock::new(std::collections::HashMap::new())),
-            embedded_derp: derp_server::EmbeddedDerpState::from_noise_key(&NoiseKeypair::generate()),
+        let state = test_app_state(
+            Config::default(),
+            db.clone(),
+            NoiseKeypair::generate(),
+            Arc::new(auth::PendingAuthStore::new()),
             map_updates_tx,
-        });
+        );
         let server_task = tokio::spawn(async move {
             let _ = axum::serve(listener, api::router(state)).await;
         });
@@ -1018,14 +1030,14 @@ mod tests {
         let alice = db.create_user("alice").await?;
         let bob = db.create_user("bob").await?;
         let node = db
-            .upsert_node_with_options(
-                "mkey:lifecycle1",
-                "nodekey:lifecycle1",
-                "",
-                "box-1",
-                alice.id,
-                true,
-            )
+            .upsert_node_with_options(crate::db::UpsertNodeParams {
+                machine_key: "mkey:lifecycle1",
+                node_key: "nodekey:lifecycle1",
+                disco_key: "",
+                hostname: "box-1",
+                user_id: alice.id,
+                ephemeral: true,
+            })
             .await?;
         assert!(node.ephemeral);
 
@@ -1033,17 +1045,13 @@ mod tests {
         db.create_api_key(&prefix, &hash, None).await?;
 
         let (map_updates_tx, _) = broadcast::channel(16);
-        let state = Arc::new(AppState {
-            config: cfg,
-            db: db.clone(),
-            noise_key: NoiseKeypair::generate(),
-            derp_map: Arc::new(RwLock::new(None)),
-            acl: Arc::new(RwLock::new(acl::AclEngine::allow_all())),
-            pending_auths: Arc::new(auth::PendingAuthStore::new()),
-            online_nodes: Arc::new(RwLock::new(std::collections::HashMap::new())),
-            embedded_derp: derp_server::EmbeddedDerpState::from_noise_key(&NoiseKeypair::generate()),
+        let state = test_app_state(
+            cfg,
+            db.clone(),
+            NoiseKeypair::generate(),
+            Arc::new(auth::PendingAuthStore::new()),
             map_updates_tx,
-        });
+        );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let addr = listener.local_addr()?;
         let server = tokio::spawn(async move {

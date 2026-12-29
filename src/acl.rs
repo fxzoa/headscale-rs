@@ -230,7 +230,7 @@ impl AclEngine {
     }
 
     pub fn node_tags(node: &Node) -> Vec<String> {
-        serde_json::from_str(&node.tags).unwrap_or_default()
+        node.parsed_tags()
     }
 
     pub fn can_own_tag(&self, user_name: &str, tag: &str) -> bool {
@@ -273,9 +273,9 @@ impl AclEngine {
                 None => return false,
             }
         };
-        let single = [node.clone()];
+        let single = std::slice::from_ref(node);
         aliases.iter().any(|a| {
-            let r = resolve_alias(a, policy, &single, users);
+            let r = resolve_alias(a, policy, single, users);
             r.wildcard || r.node_ids.contains(&node.id)
         })
     }
@@ -286,10 +286,10 @@ impl AclEngine {
         };
         let mut explicit_allow = false;
         let mut saw_file_sharing_attr = false;
-        let single = [target.clone()];
+        let single = std::slice::from_ref(target);
         for attr_grant in &policy.node_attrs {
             let matched = attr_grant.target.iter().any(|t| {
-                let r = resolve_alias(t, policy, &single, users);
+                let r = resolve_alias(t, policy, single, users);
                 r.wildcard || r.node_ids.contains(&target.id)
             });
             if !matched {
@@ -385,6 +385,7 @@ impl AclEngine {
         }
     }
 
+    #[cfg(test)]
     pub fn run_tests(&self, all_nodes: &[Node], users: &HashMap<i64, &User>) -> Result<()> {
         let Some(policy) = &self.policy else {
             return Ok(());
@@ -461,167 +462,209 @@ impl AclEngine {
         let mut allowed_peers = HashSet::new();
 
         for rule in &policy.acls {
-            if !rule.action.eq_ignore_ascii_case("accept") {
-                continue;
-            }
-
-            let ip_proto = parse_proto(rule.proto.as_deref());
-
-            let mut src_ips = Vec::new();
-            let mut src_node_ids = HashSet::new();
-            let mut src_wildcard = false;
-
-            for src_alias in &rule.src {
-                let resolved = resolve_alias(src_alias, policy, all_nodes, users);
-                if resolved.wildcard {
-                    src_wildcard = true;
-                }
-                for ip in resolved.ips {
-                    if !src_ips.contains(&ip) {
-                        src_ips.push(ip);
-                    }
-                }
-                src_node_ids.extend(resolved.node_ids);
-            }
-
-            if src_wildcard {
-                src_ips = vec!["*".to_string()];
-            }
-            if src_ips.is_empty() {
-                continue;
-            }
-
-            let target_is_src = src_wildcard || src_node_ids.contains(&target.id);
-            let mut dst_ports_for_target = Vec::new();
-
-            for dst_spec in &rule.dst {
-                let Ok((dst_alias, ports)) = parse_dst_spec(dst_spec) else {
-                    tracing::warn!(dst = %dst_spec, "skipping malformed ACL dst entry");
-                    continue;
-                };
-                let resolved = resolve_alias(&dst_alias, policy, all_nodes, users);
-                let target_is_dst = resolved.wildcard || resolved.node_ids.contains(&target.id);
-
-                if target_is_src {
-                    if resolved.wildcard {
-                        for n in all_nodes {
-                            if n.id != target.id {
-                                allowed_peers.insert(n.id);
-                            }
-                        }
-                    } else {
-                        for id in &resolved.node_ids {
-                            if *id != target.id {
-                                allowed_peers.insert(*id);
-                            }
-                        }
-                    }
-                }
-
-                if target_is_dst {
-                    if src_wildcard {
-                        for n in all_nodes {
-                            if n.id != target.id {
-                                allowed_peers.insert(n.id);
-                            }
-                        }
-                    } else {
-                        for id in &src_node_ids {
-                            if *id != target.id {
-                                allowed_peers.insert(*id);
-                            }
-                        }
-                    }
-
-                    let target_ips = if resolved.wildcard {
-                        vec!["*".to_string()]
-                    } else {
-                        vec![target.ipv4.clone(), target.ipv6.clone()]
-                    };
-                    for tip in target_ips {
-                        for pr in &ports {
-                            dst_ports_for_target.push(NetPortRange {
-                                ip: tip.clone(),
-                                ports: pr.clone(),
-                            });
-                        }
-                    }
-                }
-            }
-
-            if !dst_ports_for_target.is_empty() {
-                filters.push(FilterRule {
-                    src_ips,
-                    dst_ports: dst_ports_for_target,
-                    ip_proto,
-                });
+            if let Some(filter) =
+                compile_acl_rule(rule, policy, target, all_nodes, users, &mut allowed_peers)
+            {
+                filters.push(filter);
             }
         }
 
         // Evaluate grants (Tailscale v2 grant rules)
         for grant in &policy.grants {
-            let mut src_ips = Vec::new();
-            let mut src_node_ids = HashSet::new();
-            let mut src_is_wild = false;
-            for s in &grant.src {
-                let r = resolve_alias(s, policy, all_nodes, users);
-                if r.wildcard {
-                    src_is_wild = true;
-                }
-                src_ips.extend(r.ips);
-                src_node_ids.extend(r.node_ids);
-            }
-            let src_includes_target = src_is_wild || src_node_ids.contains(&target.id);
-            let mut dst_matches_target = false;
-            let mut dst_ports = Vec::new();
-            for d in &grant.dst {
-                let r = resolve_alias(d, policy, all_nodes, users);
-                if r.wildcard || r.node_ids.contains(&target.id) {
-                    dst_matches_target = true;
-                }
-                if src_includes_target {
-                    allowed_peers.extend(r.node_ids.iter().copied());
-                }
-            }
-            if dst_matches_target {
-                allowed_peers.extend(src_node_ids.iter().copied());
-                let ports = if grant.ip.is_empty() {
-                    vec![PortRange {
-                        first: 0,
-                        last: 65535,
-                    }]
-                } else {
-                    grant
-                        .ip
-                        .iter()
-                        .flat_map(|spec| {
-                            let port_part = spec.split(':').nth(1).unwrap_or("*");
-                            parse_ports(port_part).unwrap_or_else(|_| {
-                                vec![PortRange {
-                                    first: 0,
-                                    last: 65535,
-                                }]
-                            })
-                        })
-                        .collect()
-                };
-                for p in ports {
-                    dst_ports.push(NetPortRange {
-                        ip: "*".to_string(),
-                        ports: p,
-                    });
-                }
-                filters.push(FilterRule {
-                    src_ips,
-                    dst_ports,
-                    ip_proto: Vec::new(),
-                });
+            if let Some(filter) =
+                compile_grant_rule(grant, policy, target, all_nodes, users, &mut allowed_peers)
+            {
+                filters.push(filter);
             }
         }
 
         allowed_peers.remove(&target.id);
         (filters, allowed_peers)
     }
+}
+
+fn collect_other_node_ids(
+    allowed_peers: &mut HashSet<i64>,
+    target_id: i64,
+    wildcard: bool,
+    node_ids: &HashSet<i64>,
+    all_nodes: &[Node],
+) {
+    if wildcard {
+        for n in all_nodes {
+            if n.id != target_id {
+                allowed_peers.insert(n.id);
+            }
+        }
+    } else {
+        for id in node_ids {
+            if *id != target_id {
+                allowed_peers.insert(*id);
+            }
+        }
+    }
+}
+
+fn compile_acl_rule(
+    rule: &AclRule,
+    policy: &AclPolicy,
+    target: &Node,
+    all_nodes: &[Node],
+    users: &HashMap<i64, &User>,
+    allowed_peers: &mut HashSet<i64>,
+) -> Option<FilterRule> {
+    if !rule.action.eq_ignore_ascii_case("accept") {
+        return None;
+    }
+
+    let ip_proto = parse_proto(rule.proto.as_deref());
+    let mut src_ips = Vec::new();
+    let mut src_node_ids = HashSet::new();
+    let mut src_wildcard = false;
+
+    for src_alias in &rule.src {
+        let resolved = resolve_alias(src_alias, policy, all_nodes, users);
+        if resolved.wildcard {
+            src_wildcard = true;
+        }
+        for ip in resolved.ips {
+            if !src_ips.contains(&ip) {
+                src_ips.push(ip);
+            }
+        }
+        src_node_ids.extend(resolved.node_ids);
+    }
+
+    if src_wildcard {
+        src_ips = vec!["*".to_string()];
+    }
+    if src_ips.is_empty() {
+        return None;
+    }
+
+    let target_is_src = src_wildcard || src_node_ids.contains(&target.id);
+    let mut dst_ports_for_target = Vec::new();
+
+    for dst_spec in &rule.dst {
+        let Ok((dst_alias, ports)) = parse_dst_spec(dst_spec) else {
+            tracing::warn!(dst = %dst_spec, "skipping malformed ACL dst entry");
+            continue;
+        };
+        let resolved = resolve_alias(&dst_alias, policy, all_nodes, users);
+        let target_is_dst = resolved.wildcard || resolved.node_ids.contains(&target.id);
+
+        if target_is_src {
+            collect_other_node_ids(
+                allowed_peers,
+                target.id,
+                resolved.wildcard,
+                &resolved.node_ids,
+                all_nodes,
+            );
+        }
+
+        if target_is_dst {
+            collect_other_node_ids(
+                allowed_peers,
+                target.id,
+                src_wildcard,
+                &src_node_ids,
+                all_nodes,
+            );
+
+            let target_ips = if resolved.wildcard {
+                vec!["*".to_string()]
+            } else {
+                vec![target.ipv4.clone(), target.ipv6.clone()]
+            };
+            for tip in target_ips {
+                for pr in &ports {
+                    dst_ports_for_target.push(NetPortRange {
+                        ip: tip.clone(),
+                        ports: pr.clone(),
+                    });
+                }
+            }
+        }
+    }
+
+    if dst_ports_for_target.is_empty() {
+        None
+    } else {
+        Some(FilterRule {
+            src_ips,
+            dst_ports: dst_ports_for_target,
+            ip_proto,
+        })
+    }
+}
+
+fn compile_grant_rule(
+    grant: &GrantRule,
+    policy: &AclPolicy,
+    target: &Node,
+    all_nodes: &[Node],
+    users: &HashMap<i64, &User>,
+    allowed_peers: &mut HashSet<i64>,
+) -> Option<FilterRule> {
+    let mut src_ips = Vec::new();
+    let mut src_node_ids = HashSet::new();
+    let mut src_is_wild = false;
+    for s in &grant.src {
+        let r = resolve_alias(s, policy, all_nodes, users);
+        if r.wildcard {
+            src_is_wild = true;
+        }
+        src_ips.extend(r.ips);
+        src_node_ids.extend(r.node_ids);
+    }
+    let src_includes_target = src_is_wild || src_node_ids.contains(&target.id);
+    let mut dst_matches_target = false;
+    let mut dst_ports = Vec::new();
+    for d in &grant.dst {
+        let r = resolve_alias(d, policy, all_nodes, users);
+        if r.wildcard || r.node_ids.contains(&target.id) {
+            dst_matches_target = true;
+        }
+        if src_includes_target {
+            allowed_peers.extend(r.node_ids.iter().copied());
+        }
+    }
+    if !dst_matches_target {
+        return None;
+    }
+    allowed_peers.extend(src_node_ids.iter().copied());
+    let ports = if grant.ip.is_empty() {
+        vec![PortRange {
+            first: 0,
+            last: 65535,
+        }]
+    } else {
+        grant
+            .ip
+            .iter()
+            .flat_map(|spec| {
+                let port_part = spec.split(':').nth(1).unwrap_or("*");
+                parse_ports(port_part).unwrap_or_else(|_| {
+                    vec![PortRange {
+                        first: 0,
+                        last: 65535,
+                    }]
+                })
+            })
+            .collect()
+    };
+    for p in ports {
+        dst_ports.push(NetPortRange {
+            ip: "*".to_string(),
+            ports: p,
+        });
+    }
+    Some(FilterRule {
+        src_ips,
+        dst_ports,
+        ip_proto: Vec::new(),
+    })
 }
 
 struct ResolvedAlias {

@@ -147,15 +147,32 @@ pub async fn derp_latency_check() -> impl IntoResponse {
     (StatusCode::OK, "ok")
 }
 
+fn finalize_response(
+    result: Result<Response<Body>, axum::http::Error>,
+    context: &str,
+) -> Response<Body> {
+    match result {
+        Ok(resp) => resp,
+        Err(err) => {
+            tracing::error!(error = %err, context, "failed to build DERP HTTP response");
+            let mut resp = Response::new(Body::from("internal server error"));
+            *resp.status_mut() = StatusCode::INTERNAL_SERVER_ERROR;
+            resp
+        }
+    }
+}
+
 pub async fn derp_upgrade_handler(
     State(state): State<Arc<AppState>>,
     mut req: Request<Body>,
 ) -> Response<Body> {
     if !state.config.embedded_derp.enabled {
-        return Response::builder()
-            .status(StatusCode::NOT_FOUND)
-            .body(Body::from("embedded DERP is disabled"))
-            .unwrap();
+        return finalize_response(
+            Response::builder()
+                .status(StatusCode::NOT_FOUND)
+                .body(Body::from("embedded DERP is disabled")),
+            "derp disabled",
+        );
     }
 
     let upgrade_ok = req
@@ -164,11 +181,13 @@ pub async fn derp_upgrade_handler(
         .and_then(|v| v.to_str().ok())
         .is_some_and(|s| s.eq_ignore_ascii_case("derp"));
     if !upgrade_ok {
-        return Response::builder()
-            .status(StatusCode::OK)
-            .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
-            .body(Body::from("headscale-rs embedded DERP server (v2)\n"))
-            .unwrap();
+        return finalize_response(
+            Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+                .body(Body::from("headscale-rs embedded DERP server (v2)\n")),
+            "derp non-upgrade",
+        );
     }
 
     let on_upgrade = hyper::upgrade::on(&mut req);
@@ -190,29 +209,31 @@ pub async fn derp_upgrade_handler(
         }
     });
 
-    Response::builder()
-        .status(StatusCode::SWITCHING_PROTOCOLS)
-        .header(header::CONNECTION, HeaderValue::from_static("Upgrade"))
-        .header(header::UPGRADE, HeaderValue::from_static("DERP"))
-        .header("Derp-Version", HeaderValue::from_static("2"))
-        .header(
-            "Derp-Public-Key",
-            HeaderValue::from_str(&derp_pub_hex).unwrap_or_else(|_| HeaderValue::from_static("")),
-        )
-        .body(Body::empty())
-        .unwrap()
+    finalize_response(
+        Response::builder()
+            .status(StatusCode::SWITCHING_PROTOCOLS)
+            .header(header::CONNECTION, HeaderValue::from_static("Upgrade"))
+            .header(header::UPGRADE, HeaderValue::from_static("DERP"))
+            .header("Derp-Version", HeaderValue::from_static("2"))
+            .header(
+                "Derp-Public-Key",
+                HeaderValue::from_str(&derp_pub_hex).unwrap_or_else(|_| HeaderValue::from_static("")),
+            )
+            .body(Body::empty()),
+        "derp switching protocols",
+    )
 }
 
-async fn handle_derp_connection<S>(
-    app: Arc<AppState>,
+async fn perform_derp_handshake<R, W>(
+    app: &AppState,
     server_pub: [u8; 32],
-    stream: S,
-) -> io::Result<()>
+    reader: &mut R,
+    writer: &mut W,
+) -> io::Result<[u8; 32]>
 where
-    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+    R: tokio::io::AsyncRead + Unpin,
+    W: tokio::io::AsyncWrite + Unpin,
 {
-    let (mut reader, mut writer) = tokio::io::split(stream);
-
     // 1. Send frameServerKey: 8-byte magic + 32-byte X25519 public key
     let mut key_payload = Vec::with_capacity(8 + 32);
     key_payload.extend_from_slice(DERP_MAGIC);
@@ -223,7 +244,7 @@ where
     writer.flush().await?;
 
     // 2. Receive frameClientInfo: 32-byte client pubkey + 24-byte nonce + NaCl box ciphertext
-    let (ftype, payload) = read_frame(&mut reader).await?;
+    let (ftype, payload) = read_frame(reader).await?;
     if ftype != FRAME_CLIENT_INFO || payload.len() < 32 + 24 + 16 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -293,13 +314,17 @@ where
         .await?;
     writer.flush().await?;
 
-    let (tx, mut rx) = mpsc::channel::<Vec<u8>>(64);
-    {
-        let mut clients = app.embedded_derp.clients.write().await;
-        clients.insert(client_pub, tx);
-    }
+    Ok(client_pub)
+}
 
-    let writer_task = tokio::spawn(async move {
+fn spawn_derp_writer_task<W>(
+    mut writer: W,
+    mut rx: mpsc::Receiver<Vec<u8>>,
+) -> tokio::task::JoinHandle<()>
+where
+    W: tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    tokio::spawn(async move {
         let mut keepalive = tokio::time::interval(Duration::from_secs(30));
         keepalive.tick().await;
         loop {
@@ -318,10 +343,19 @@ where
                 else => break,
             }
         }
-    });
+    })
+}
 
-    let read_res = loop {
-        match read_frame(&mut reader).await {
+async fn run_derp_read_loop<R>(
+    app: &AppState,
+    client_pub: [u8; 32],
+    reader: &mut R,
+) -> io::Result<()>
+where
+    R: tokio::io::AsyncRead + Unpin,
+{
+    loop {
+        match read_frame(reader).await {
             Ok((FRAME_SEND_PACKET, data)) if data.len() >= 32 => {
                 let mut dst = [0u8; 32];
                 dst.copy_from_slice(&data[..32]);
@@ -338,9 +372,30 @@ where
             }
             Ok((FRAME_KEEP_ALIVE, _)) | Ok((FRAME_NOTE_PREFERRED, _)) => {}
             Ok((_, _)) => {}
-            Err(err) => break Err(err),
+            Err(err) => return Err(err),
         }
-    };
+    }
+}
+
+async fn handle_derp_connection<S>(
+    app: Arc<AppState>,
+    server_pub: [u8; 32],
+    stream: S,
+) -> io::Result<()>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    let (mut reader, mut writer) = tokio::io::split(stream);
+    let client_pub = perform_derp_handshake(&app, server_pub, &mut reader, &mut writer).await?;
+
+    let (tx, rx) = mpsc::channel::<Vec<u8>>(64);
+    {
+        let mut clients = app.embedded_derp.clients.write().await;
+        clients.insert(client_pub, tx);
+    }
+
+    let writer_task = spawn_derp_writer_task(writer, rx);
+    let read_res = run_derp_read_loop(&app, client_pub, &mut reader).await;
 
     {
         let mut clients = app.embedded_derp.clients.write().await;

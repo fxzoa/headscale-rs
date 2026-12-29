@@ -291,8 +291,8 @@ fn node_to_tailcfg(
         }
     }
 
-    let endpoints: Vec<String> = serde_json::from_str(&node.endpoints).unwrap_or_default();
-    let services: Vec<serde_json::Value> = serde_json::from_str(&node.services).unwrap_or_default();
+    let endpoints: Vec<String> = node.parsed_endpoints();
+    let services: Vec<serde_json::Value> = node.parsed_services();
     let mut capabilities = Vec::new();
     let mut cap_map = BTreeMap::new();
     if allow_file_sharing {
@@ -661,184 +661,217 @@ async fn register_handler(
         .unwrap_or("");
     let followup = req.followup.trim();
 
-    if auth_key.is_empty() && followup.is_empty() && !req.node_key.trim().is_empty() {
-        if let Ok(Some(existing)) = session
+    if auth_key.is_empty() && followup.is_empty() && !req.node_key.trim().is_empty()
+        && let Some(resp) = try_reauth_existing_node(&session, &req, hostname).await
+    {
+        return resp;
+    }
+
+    if auth_key.is_empty() {
+        if !followup.is_empty() {
+            return handle_followup_poll(&session, followup).await;
+        }
+        return issue_web_login_url(&session, &req, hostname).await;
+    }
+
+    register_with_preauth_key(&session, &req, auth_key, hostname).await
+}
+
+async fn try_reauth_existing_node(
+    session: &NoiseSessionState,
+    req: &RegisterRequest,
+    hostname: &str,
+) -> Option<Response<Body>> {
+    let existing = session
+        .app
+        .db
+        .get_node_by_machine_key(&session.machine_key)
+        .await
+        .ok()??;
+    let is_expired = existing
+        .expiry
+        .is_some_and(|exp| exp <= chrono::Utc::now());
+    if existing.node_key != req.node_key || is_expired {
+        tracing::warn!(
+            node_id = existing.id,
+            machine_key = %session.machine_key,
+            "[STEP 5/5] POST /machine/register -> node_key changed; requiring re-authentication"
+        );
+        return None;
+    }
+    match session
+        .app
+        .db
+        .upsert_node_with_options(crate::db::UpsertNodeParams {
+            machine_key: &session.machine_key,
+            node_key: &req.node_key,
+            disco_key: &existing.disco_key,
+            hostname,
+            user_id: existing.user_id,
+            ephemeral: existing.ephemeral,
+        })
+        .await
+    {
+        Ok(node) => {
+            if let Some(hi) = req.hostinfo.as_ref()
+                && let Err(err) = session
+                    .app
+                    .db
+                    .sync_advertised_routes(node.id, &hi.routable_ips)
+                    .await
+            {
+                tracing::warn!(node_id = node.id, error = %err, "failed to sync advertised routes on reauth");
+            }
+            tracing::info!(
+                node_id = node.id,
+                hostname = %node.hostname,
+                ipv4 = %node.ipv4,
+                "[STEP 5/5] POST /machine/register -> existing node authorized (matching node_key)"
+            );
+            let user = session
+                .app
+                .db
+                .get_user_by_id(node.user_id)
+                .await
+                .ok()
+                .flatten();
+            let _ = session.app.map_updates_tx.send(());
+            Some(
+                Json(authorized_register_response(
+                    &session.app.config.dns.base_domain,
+                    user.as_ref(),
+                    node.user_id,
+                ))
+                .into_response(),
+            )
+        }
+        Err(err) => Some(
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(RegisterResponse {
+                    error: format!("database error: {err}"),
+                    ..Default::default()
+                }),
+            )
+                .into_response(),
+        ),
+    }
+}
+
+async fn handle_followup_poll(session: &NoiseSessionState, followup: &str) -> Response<Body> {
+    let auth_id = followup.rsplit('/').next().unwrap_or(followup).trim();
+    tracing::info!(
+        machine_key = %session.machine_key,
+        auth_id = %auth_id,
+        "[STEP 5/5] POST /machine/register (Followup) waiting for Web Login approval"
+    );
+
+    let Some(mut rx) = session.app.pending_auths.subscribe(auth_id).await else {
+        // If already approved just before Followup arrived, check DB directly.
+        if let Ok(Some(node)) = session
             .app
             .db
             .get_node_by_machine_key(&session.machine_key)
             .await
         {
-            let is_expired = existing
-                .expiry
-                .is_some_and(|exp| exp <= chrono::Utc::now());
-            if existing.node_key == req.node_key && !is_expired {
-                match session
-                    .app
-                    .db
-                    .upsert_node_with_options(
-                        &session.machine_key,
-                        &req.node_key,
-                        &existing.disco_key,
-                        hostname,
-                        existing.user_id,
-                        existing.ephemeral,
-                    )
-                    .await
-                {
-                    Ok(node) => {
-                        if let Some(hi) = req.hostinfo.as_ref() {
-                            let _ = session
-                                .app
-                                .db
-                                .sync_advertised_routes(node.id, &hi.routable_ips)
-                                .await;
-                        }
-                        tracing::info!(
-                            node_id = node.id,
-                            hostname = %node.hostname,
-                            ipv4 = %node.ipv4,
-                            "[STEP 5/5] POST /machine/register -> existing node authorized (matching node_key)"
-                        );
-                        let user = session
-                            .app
-                            .db
-                            .get_user_by_id(node.user_id)
-                            .await
-                            .ok()
-                            .flatten();
-                        let _ = session.app.map_updates_tx.send(());
-                        return Json(authorized_register_response(
-                            &session.app.config.dns.base_domain,
-                            user.as_ref(),
-                            node.user_id,
-                        ))
-                        .into_response();
-                    }
-                    Err(err) => {
-                        return (
-                            StatusCode::INTERNAL_SERVER_ERROR,
-                            Json(RegisterResponse {
-                                error: format!("database error: {err}"),
-                                ..Default::default()
-                            }),
-                        )
-                            .into_response();
-                    }
-                }
-            } else {
-                tracing::warn!(
-                    node_id = existing.id,
-                    machine_key = %session.machine_key,
-                    "[STEP 5/5] POST /machine/register -> node_key changed; requiring re-authentication"
-                );
-            }
-        }
-    }
-
-    if auth_key.is_empty() {
-        if !followup.is_empty() {
-            let auth_id = followup.rsplit('/').next().unwrap_or(followup).trim();
-            tracing::info!(
-                machine_key = %session.machine_key,
-                auth_id = %auth_id,
-                "[STEP 5/5] POST /machine/register (Followup) waiting for Web Login approval"
-            );
-
-            let Some(mut rx) = session.app.pending_auths.subscribe(auth_id).await else {
-                // If already approved just before Followup arrived, check DB directly.
-                if let Ok(Some(node)) = session
-                    .app
-                    .db
-                    .get_node_by_machine_key(&session.machine_key)
-                    .await
-                {
-                    let user = session
-                        .app
-                        .db
-                        .get_user_by_id(node.user_id)
-                        .await
-                        .ok()
-                        .flatten();
-                    return Json(authorized_register_response(
-                        &session.app.config.dns.base_domain,
-                        user.as_ref(),
-                        node.user_id,
-                    ))
-                    .into_response();
-                }
-                return Json(RegisterResponse {
-                    machine_authorized: false,
-                    error: "auth session not found or expired; re-run tailscale up".to_string(),
-                    ..Default::default()
-                })
-                .into_response();
-            };
-
-            let approved_user_id = tokio::time::timeout(Duration::from_secs(600), async {
-                loop {
-                    if let Some(uid) = *rx.borrow() {
-                        return Some(uid);
-                    }
-                    if rx.changed().await.is_err() {
-                        return *rx.borrow();
-                    }
-                }
-            })
-            .await
-            .ok()
-            .flatten();
-
-            if let Some(uid) = approved_user_id {
-                tracing::info!(
-                    machine_key = %session.machine_key,
-                    user_id = uid,
-                    "[STEP 5/5] POST /machine/register (Followup) -> approved via Web Login"
-                );
-                let user = session.app.db.get_user_by_id(uid).await.ok().flatten();
-                return Json(authorized_register_response(
-                    &session.app.config.dns.base_domain,
-                    user.as_ref(),
-                    uid,
-                ))
-                .into_response();
-            }
-
-            return Json(RegisterResponse {
-                machine_authorized: false,
-                error: "web login timed out; re-run tailscale up".to_string(),
-                ..Default::default()
-            })
+            let user = session
+                .app
+                .db
+                .get_user_by_id(node.user_id)
+                .await
+                .ok()
+                .flatten();
+            return Json(authorized_register_response(
+                &session.app.config.dns.base_domain,
+                user.as_ref(),
+                node.user_id,
+            ))
             .into_response();
         }
-
-        let routable_ips = req
-            .hostinfo
-            .as_ref()
-            .map(|h| h.routable_ips.clone())
-            .unwrap_or_default();
-        let auth_id = session
-            .app
-            .pending_auths
-            .create_or_reuse(&session.machine_key, &req.node_key, hostname, routable_ips)
-            .await;
-        let auth_url = format!(
-            "{}/register/{}",
-            session.app.config.server_url.trim_end_matches('/'),
-            auth_id
-        );
-        tracing::info!(
-            machine_key = %session.machine_key,
-            auth_url = %auth_url,
-            "[STEP 5/5] POST /machine/register -> issued Web Login AuthURL"
-        );
         return Json(RegisterResponse {
             machine_authorized: false,
-            auth_url,
+            error: "auth session not found or expired; re-run tailscale up".to_string(),
             ..Default::default()
         })
         .into_response();
+    };
+
+    let approved_user_id = tokio::time::timeout(Duration::from_secs(600), async {
+        loop {
+            if let Some(uid) = *rx.borrow() {
+                return Some(uid);
+            }
+            if rx.changed().await.is_err() {
+                return *rx.borrow();
+            }
+        }
+    })
+    .await
+    .ok()
+    .flatten();
+
+    if let Some(uid) = approved_user_id {
+        tracing::info!(
+            machine_key = %session.machine_key,
+            user_id = uid,
+            "[STEP 5/5] POST /machine/register (Followup) -> approved via Web Login"
+        );
+        let user = session.app.db.get_user_by_id(uid).await.ok().flatten();
+        return Json(authorized_register_response(
+            &session.app.config.dns.base_domain,
+            user.as_ref(),
+            uid,
+        ))
+        .into_response();
     }
 
+    Json(RegisterResponse {
+        machine_authorized: false,
+        error: "web login timed out; re-run tailscale up".to_string(),
+        ..Default::default()
+    })
+    .into_response()
+}
+
+async fn issue_web_login_url(
+    session: &NoiseSessionState,
+    req: &RegisterRequest,
+    hostname: &str,
+) -> Response<Body> {
+    let routable_ips = req
+        .hostinfo
+        .as_ref()
+        .map(|h| h.routable_ips.clone())
+        .unwrap_or_default();
+    let auth_id = session
+        .app
+        .pending_auths
+        .create_or_reuse(&session.machine_key, &req.node_key, hostname, routable_ips)
+        .await;
+    let auth_url = format!(
+        "{}/register/{}",
+        session.app.config.server_url.trim_end_matches('/'),
+        auth_id
+    );
+    tracing::info!(
+        machine_key = %session.machine_key,
+        auth_url = %auth_url,
+        "[STEP 5/5] POST /machine/register -> issued Web Login AuthURL"
+    );
+    Json(RegisterResponse {
+        machine_authorized: false,
+        auth_url,
+        ..Default::default()
+    })
+    .into_response()
+}
+
+async fn register_with_preauth_key(
+    session: &NoiseSessionState,
+    req: &RegisterRequest,
+    auth_key: &str,
+    hostname: &str,
+) -> Response<Body> {
     let pak = match session.app.db.validate_and_consume_preauth_key(auth_key).await {
         Ok(Some(k)) => k,
         Ok(None) => {
@@ -864,23 +897,25 @@ async fn register_handler(
     match session
         .app
         .db
-        .upsert_node_with_options(
-            &session.machine_key,
-            &req.node_key,
-            "",
+        .upsert_node_with_options(crate::db::UpsertNodeParams {
+            machine_key: &session.machine_key,
+            node_key: &req.node_key,
+            disco_key: "",
             hostname,
-            pak.user_id,
-            pak.ephemeral,
-        )
+            user_id: pak.user_id,
+            ephemeral: pak.ephemeral,
+        })
         .await
     {
         Ok(node) => {
-            if let Some(hi) = req.hostinfo.as_ref() {
-                let _ = session
+            if let Some(hi) = req.hostinfo.as_ref()
+                && let Err(err) = session
                     .app
                     .db
                     .sync_advertised_routes(node.id, &hi.routable_ips)
-                    .await;
+                    .await
+            {
+                tracing::warn!(node_id = node.id, error = %err, "failed to sync advertised routes on preauth registration");
             }
             tracing::info!(
                 node_id = node.id,
@@ -943,124 +978,34 @@ fn authorized_register_response(
     }
 }
 
-async fn map_handler(
-    State(session): State<Arc<NoiseSessionState>>,
-    body: Bytes,
-) -> impl IntoResponse {
-    let req: MapRequest = match serde_json::from_slice(&body) {
-        Ok(r) => r,
-        Err(err) => {
-            tracing::warn!(error = %err, "invalid map request JSON");
-            return (StatusCode::BAD_REQUEST, format!("invalid map JSON: {err}")).into_response();
-        }
-    };
-    tracing::info!(
-        machine_key = %session.machine_key,
-        stream = req.stream,
-        omit_peers = req.omit_peers,
-        compress = %req.compress,
-        endpoints = req.endpoints.len(),
-        "[MAP] POST /machine/map received"
-    );
-
-    let node = match session
-        .app
+async fn sync_routes_and_auto_approve(app: &AppState, updated_node: &Node, routable_ips: &[String]) {
+    if let Ok(routes_changed) = app
         .db
-        .get_node_by_machine_key(&session.machine_key)
+        .sync_advertised_routes(updated_node.id, routable_ips)
         .await
+        && routes_changed
     {
-        Ok(Some(n)) => n,
-        Ok(None) => return (StatusCode::NOT_FOUND, "node not registered").into_response(),
-        Err(err) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("database error: {err}"),
-            )
-                .into_response();
-        }
-    };
-
-    let hostname_opt = req
-        .hostinfo
-        .as_ref()
-        .map(|h| h.hostname.as_str())
-        .filter(|h| !h.is_empty());
-    let os_opt = req
-        .hostinfo
-        .as_ref()
-        .map(|h| h.os.as_str())
-        .filter(|o| !o.is_empty());
-    let services_json = req
-        .hostinfo
-        .as_ref()
-        .filter(|h| !h.services.is_empty())
-        .and_then(|h| serde_json::to_string(&h.services).ok());
-    let endpoints_json = if !req.endpoints.is_empty() {
-        serde_json::to_string(&req.endpoints).ok()
-    } else {
-        None
-    };
-
-    let updated_node = match session
-        .app
-        .db
-        .update_node_runtime(
-            node.id,
-            if req.node_key.is_empty() {
-                None
-            } else {
-                Some(req.node_key.as_str())
-            },
-            if req.disco_key.is_empty() {
-                None
-            } else {
-                Some(req.disco_key.as_str())
-            },
-            hostname_opt,
-            endpoints_json.as_deref(),
-            os_opt,
-            services_json.as_deref(),
-        )
-        .await
+        tracing::info!(
+            node_id = updated_node.id,
+            routable_ips = ?routable_ips,
+            "[MAP] Synchronized advertised routes"
+        );
+    }
+    // Apply autoApprovers from ACL policy
+    if !routable_ips.is_empty()
+        && let Ok(all_users) = app.db.list_users().await
+        && let Ok(node_routes) = app.db.list_routes_for_node(updated_node.id).await
     {
-        Ok(Some(n)) => n,
-        Ok(None) => return (StatusCode::NOT_FOUND, "node disappeared").into_response(),
-        Err(err) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("failed updating node: {err}"),
-            )
-                .into_response();
-        }
-    };
-
-    if let Some(hi) = req.hostinfo.as_ref() {
-        if let Ok(routes_changed) = session
-            .app
-            .db
-            .sync_advertised_routes(updated_node.id, &hi.routable_ips)
-            .await
-            && routes_changed
-        {
-            tracing::info!(
-                node_id = updated_node.id,
-                routable_ips = ?hi.routable_ips,
-                "[MAP] Synchronized advertised routes"
-            );
-        }
-        // Apply autoApprovers from ACL policy
-        if !hi.routable_ips.is_empty()
-            && let Ok(all_users) = session.app.db.list_users().await
-            && let Ok(node_routes) = session.app.db.list_routes_for_node(updated_node.id).await
-        {
-            let user_map: HashMap<i64, &User> = all_users.iter().map(|u| (u.id, u)).collect();
-            let acl = session.app.acl.read().await;
-            for r in node_routes {
-                if r.advertised
-                    && !r.enabled
-                    && acl.should_auto_approve_route(&updated_node, &r.prefix, &user_map)
-                {
-                    let _ = session.app.db.set_route_enabled(r.id, true).await;
+        let user_map: HashMap<i64, &User> = all_users.iter().map(|u| (u.id, u)).collect();
+        let acl = app.acl.read().await;
+        for r in node_routes {
+            if r.advertised
+                && !r.enabled
+                && acl.should_auto_approve_route(updated_node, &r.prefix, &user_map)
+            {
+                if let Err(err) = app.db.set_route_enabled(r.id, true).await {
+                    tracing::warn!(node_id = updated_node.id, route_id = r.id, prefix = %r.prefix, error = %err, "[ACL] failed to auto-approve route");
+                } else {
                     tracing::info!(
                         node_id = updated_node.id,
                         prefix = %r.prefix,
@@ -1070,43 +1015,15 @@ async fn map_handler(
             }
         }
     }
+}
 
-    let _ = session.app.map_updates_tx.send(());
-
-    // Lite endpoint update: !Stream && OmitPeers -> empty 200 OK
-    if !req.stream && req.omit_peers {
-        return StatusCode::OK.into_response();
-    }
-
-    let compress = req.compress.clone();
-    if !req.stream {
-        let resp = match build_full_map_response(&session.app, &updated_node).await {
-            Ok(r) => r,
-            Err(err) => {
-                return (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("failed to build map response: {err}"),
-                )
-                    .into_response();
-            }
-        };
-        let frame = match encode_map_frame(&resp, &compress) {
-            Ok(f) => f,
-            Err(err) => {
-                return (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("failed to encode map response: {err}"),
-                )
-                    .into_response();
-            }
-        };
-        return (StatusCode::OK, frame).into_response();
-    }
-
+fn spawn_map_stream_task(
+    app: Arc<AppState>,
+    machine_key: String,
+    updated_node: Node,
+    compress: String,
+) -> mpsc::Receiver<Result<Bytes, io::Error>> {
     let (tx, rx) = mpsc::channel::<Result<Bytes, io::Error>>(16);
-    let app = session.app.clone();
-    let machine_key = session.machine_key.clone();
-
     tokio::spawn(async move {
         let node_id = updated_node.id;
         let is_ephemeral = updated_node.ephemeral;
@@ -1184,6 +1101,144 @@ async fn map_handler(
         }
         app.mark_node_offline(node_id, is_ephemeral).await;
     });
+    rx
+}
+
+async fn map_handler(
+    State(session): State<Arc<NoiseSessionState>>,
+    body: Bytes,
+) -> impl IntoResponse {
+    let req: MapRequest = match serde_json::from_slice(&body) {
+        Ok(r) => r,
+        Err(err) => {
+            tracing::warn!(error = %err, "invalid map request JSON");
+            return (StatusCode::BAD_REQUEST, format!("invalid map JSON: {err}")).into_response();
+        }
+    };
+    tracing::info!(
+        machine_key = %session.machine_key,
+        stream = req.stream,
+        omit_peers = req.omit_peers,
+        compress = %req.compress,
+        endpoints = req.endpoints.len(),
+        "[MAP] POST /machine/map received"
+    );
+
+    let node = match session
+        .app
+        .db
+        .get_node_by_machine_key(&session.machine_key)
+        .await
+    {
+        Ok(Some(n)) => n,
+        Ok(None) => return (StatusCode::NOT_FOUND, "node not registered").into_response(),
+        Err(err) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("database error: {err}"),
+            )
+                .into_response();
+        }
+    };
+
+    let hostname_opt = req
+        .hostinfo
+        .as_ref()
+        .map(|h| h.hostname.as_str())
+        .filter(|h| !h.is_empty());
+    let os_opt = req
+        .hostinfo
+        .as_ref()
+        .map(|h| h.os.as_str())
+        .filter(|o| !o.is_empty());
+    let services_json = req
+        .hostinfo
+        .as_ref()
+        .filter(|h| !h.services.is_empty())
+        .and_then(|h| serde_json::to_string(&h.services).ok());
+    let endpoints_json = if !req.endpoints.is_empty() {
+        serde_json::to_string(&req.endpoints).ok()
+    } else {
+        None
+    };
+
+    let updated_node = match session
+        .app
+        .db
+        .update_node_runtime(
+            node.id,
+            crate::db::NodeRuntimeUpdate {
+                node_key: if req.node_key.is_empty() {
+                    None
+                } else {
+                    Some(req.node_key.as_str())
+                },
+                disco_key: if req.disco_key.is_empty() {
+                    None
+                } else {
+                    Some(req.disco_key.as_str())
+                },
+                hostname: hostname_opt,
+                endpoints_json: endpoints_json.as_deref(),
+                os: os_opt,
+                services_json: services_json.as_deref(),
+            },
+        )
+        .await
+    {
+        Ok(Some(n)) => n,
+        Ok(None) => return (StatusCode::NOT_FOUND, "node disappeared").into_response(),
+        Err(err) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("failed updating node: {err}"),
+            )
+                .into_response();
+        }
+    };
+
+    if let Some(hi) = req.hostinfo.as_ref() {
+        sync_routes_and_auto_approve(&session.app, &updated_node, &hi.routable_ips).await;
+    }
+
+    let _ = session.app.map_updates_tx.send(());
+
+    // Lite endpoint update: !Stream && OmitPeers -> empty 200 OK
+    if !req.stream && req.omit_peers {
+        return StatusCode::OK.into_response();
+    }
+
+    let compress = req.compress.clone();
+    if !req.stream {
+        let resp = match build_full_map_response(&session.app, &updated_node).await {
+            Ok(r) => r,
+            Err(err) => {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to build map response: {err}"),
+                )
+                    .into_response();
+            }
+        };
+        let frame = match encode_map_frame(&resp, &compress) {
+            Ok(f) => f,
+            Err(err) => {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to encode map response: {err}"),
+                )
+                    .into_response();
+            }
+        };
+        return (StatusCode::OK, frame).into_response();
+    }
+
+    let rx = spawn_map_stream_task(
+        session.app.clone(),
+        session.machine_key.clone(),
+        updated_node,
+        compress,
+    );
 
     match Response::builder()
         .status(StatusCode::OK)
