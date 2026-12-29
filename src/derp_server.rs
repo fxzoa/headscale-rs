@@ -226,26 +226,26 @@ pub async fn derp_upgrade_handler(
     )
 }
 
-async fn perform_derp_handshake<R, W>(
-    app: &AppState,
-    server_pub: [u8; 32],
-    reader: &mut R,
-    writer: &mut W,
-) -> io::Result<[u8; 32]>
+async fn send_server_key<W>(writer: &mut W, server_pub: [u8; 32]) -> io::Result<()>
 where
-    R: tokio::io::AsyncRead + Unpin,
     W: tokio::io::AsyncWrite + Unpin,
 {
-    // 1. Send frameServerKey: 8-byte magic + 32-byte X25519 public key
     let mut key_payload = Vec::with_capacity(8 + 32);
     key_payload.extend_from_slice(DERP_MAGIC);
     key_payload.extend_from_slice(&server_pub);
     writer
         .write_all(&encode_frame(FRAME_SERVER_KEY, &key_payload))
         .await?;
-    writer.flush().await?;
+    writer.flush().await
+}
 
-    // 2. Receive frameClientInfo: 32-byte client pubkey + 24-byte nonce + NaCl box ciphertext
+async fn recv_and_decrypt_client_info<R>(
+    reader: &mut R,
+    server_secret: [u8; 32],
+) -> io::Result<([u8; 32], SalsaBox)>
+where
+    R: tokio::io::AsyncRead + Unpin,
+{
     let (ftype, payload) = read_frame(reader).await?;
     if ftype != FRAME_CLIENT_INFO || payload.len() < 32 + 24 + 16 {
         return Err(io::Error::new(
@@ -259,7 +259,7 @@ where
     client_nonce.copy_from_slice(&payload[32..56]);
     let ciphertext = &payload[56..];
 
-    let server_sk = BoxSecretKey::from(app.embedded_derp.secret_key);
+    let server_sk = BoxSecretKey::from(server_secret);
     let client_pk = BoxPublicKey::from(client_pub);
     let crypto = SalsaBox::new(&client_pk, &server_sk);
 
@@ -280,28 +280,44 @@ where
     let client_ver = client_info.get("Version").and_then(|v| v.as_u64()).unwrap_or(0);
     tracing::debug!(version = client_ver, "embedded DERP decrypted clientInfo");
 
-    let node_key_str = format!("nodekey:{}", hex::encode(client_pub));
+    Ok((client_pub, crypto))
+}
 
-    if app.config.embedded_derp.verify_clients {
-        let allowed = app
-            .db
-            .is_node_key_allowed(&node_key_str)
-            .await
-            .unwrap_or(false);
-        if !allowed {
-            let mut gone = Vec::with_capacity(33);
-            gone.extend_from_slice(&client_pub);
-            gone.push(1); // not allowed
-            let _ = writer.write_all(&encode_frame(FRAME_PEER_GONE, &gone)).await;
-            let _ = writer.flush().await;
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                format!("client denied by embedded DERP: {node_key_str}"),
-            ));
-        }
+async fn verify_derp_client<W>(
+    app: &AppState,
+    client_pub: [u8; 32],
+    writer: &mut W,
+) -> io::Result<()>
+where
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    if !app.config.embedded_derp.verify_clients {
+        return Ok(());
     }
+    let node_key_str = format!("nodekey:{}", hex::encode(client_pub));
+    let allowed = app
+        .db
+        .is_node_key_allowed(&node_key_str)
+        .await
+        .unwrap_or(false);
+    if !allowed {
+        let mut gone = Vec::with_capacity(33);
+        gone.extend_from_slice(&client_pub);
+        gone.push(1); // not allowed
+        let _ = writer.write_all(&encode_frame(FRAME_PEER_GONE, &gone)).await;
+        let _ = writer.flush().await;
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("client denied by embedded DERP: {node_key_str}"),
+        ));
+    }
+    Ok(())
+}
 
-    // 3. Send encrypted frameServerInfo: 24-byte nonce + NaCl box(JSON)
+async fn send_server_info<W>(writer: &mut W, crypto: &SalsaBox) -> io::Result<()>
+where
+    W: tokio::io::AsyncWrite + Unpin,
+{
     let server_info_json =
         serde_json::to_vec(&json!({ "Version": 2 })).map_err(io::Error::other)?;
     let server_nonce = SalsaBox::generate_nonce(&mut OsRng);
@@ -314,8 +330,24 @@ where
     writer
         .write_all(&encode_frame(FRAME_SERVER_INFO, &sinfo_payload))
         .await?;
-    writer.flush().await?;
+    writer.flush().await
+}
 
+async fn perform_derp_handshake<R, W>(
+    app: &AppState,
+    server_pub: [u8; 32],
+    reader: &mut R,
+    writer: &mut W,
+) -> io::Result<[u8; 32]>
+where
+    R: tokio::io::AsyncRead + Unpin,
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    send_server_key(writer, server_pub).await?;
+    let (client_pub, crypto) =
+        recv_and_decrypt_client_info(reader, app.embedded_derp.secret_key).await?;
+    verify_derp_client(app, client_pub, writer).await?;
+    send_server_info(writer, &crypto).await?;
     Ok(client_pub)
 }
 

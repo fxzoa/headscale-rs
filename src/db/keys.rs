@@ -3,6 +3,10 @@ use chrono::{DateTime, Utc};
 
 use super::{ApiKey, Database, PreAuthKey};
 
+const PREAUTH_KEY_COLUMNS: &str =
+    "id, key, user_id, reusable, ephemeral, used, expiration, created_at";
+const API_KEY_COLUMNS: &str = "id, prefix, hash, expiration, created_at";
+
 impl Database {
     pub async fn create_preauth_key(
         &self,
@@ -38,18 +42,18 @@ impl Database {
 
     pub async fn list_preauth_keys(&self, user_id: Option<i64>) -> Result<Vec<PreAuthKey>> {
         let rows = if let Some(uid) = user_id {
-            sqlx::query_as::<_, PreAuthKey>(
-                "SELECT id, key, user_id, reusable, ephemeral, used, expiration, created_at FROM pre_auth_keys WHERE user_id = ? ORDER BY id",
-            )
-            .bind(uid)
-            .fetch_all(&self.pool)
-            .await?
+            let query = format!(
+                "SELECT {PREAUTH_KEY_COLUMNS} FROM pre_auth_keys WHERE user_id = ? ORDER BY id"
+            );
+            sqlx::query_as::<_, PreAuthKey>(&query)
+                .bind(uid)
+                .fetch_all(&self.pool)
+                .await?
         } else {
-            sqlx::query_as::<_, PreAuthKey>(
-                "SELECT id, key, user_id, reusable, ephemeral, used, expiration, created_at FROM pre_auth_keys ORDER BY id",
-            )
-            .fetch_all(&self.pool)
-            .await?
+            let query = format!("SELECT {PREAUTH_KEY_COLUMNS} FROM pre_auth_keys ORDER BY id");
+            sqlx::query_as::<_, PreAuthKey>(&query)
+                .fetch_all(&self.pool)
+                .await?
         };
         Ok(rows)
     }
@@ -57,19 +61,17 @@ impl Database {
     pub async fn expire_preauth_key(&self, id_or_key: &str) -> Result<Option<PreAuthKey>> {
         let now = Utc::now();
         let existing = if let Ok(id) = id_or_key.parse::<i64>() {
-            sqlx::query_as::<_, PreAuthKey>(
-                "SELECT id, key, user_id, reusable, ephemeral, used, expiration, created_at FROM pre_auth_keys WHERE id = ?",
-            )
-            .bind(id)
-            .fetch_optional(&self.pool)
-            .await?
+            let query = format!("SELECT {PREAUTH_KEY_COLUMNS} FROM pre_auth_keys WHERE id = ?");
+            sqlx::query_as::<_, PreAuthKey>(&query)
+                .bind(id)
+                .fetch_optional(&self.pool)
+                .await?
         } else {
-            sqlx::query_as::<_, PreAuthKey>(
-                "SELECT id, key, user_id, reusable, ephemeral, used, expiration, created_at FROM pre_auth_keys WHERE key = ?",
-            )
-            .bind(id_or_key)
-            .fetch_optional(&self.pool)
-            .await?
+            let query = format!("SELECT {PREAUTH_KEY_COLUMNS} FROM pre_auth_keys WHERE key = ?");
+            sqlx::query_as::<_, PreAuthKey>(&query)
+                .bind(id_or_key)
+                .fetch_optional(&self.pool)
+                .await?
         };
         let Some(pak) = existing else {
             return Ok(None);
@@ -88,12 +90,11 @@ impl Database {
     pub async fn validate_and_consume_preauth_key(&self, key: &str) -> Result<Option<PreAuthKey>> {
         let now = Utc::now();
         let mut tx = self.pool.begin().await?;
-        let Some(pak) = sqlx::query_as::<_, PreAuthKey>(
-            "SELECT id, key, user_id, reusable, ephemeral, used, expiration, created_at FROM pre_auth_keys WHERE key = ?",
-        )
-        .bind(key)
-        .fetch_optional(&mut *tx)
-        .await?
+        let query = format!("SELECT {PREAUTH_KEY_COLUMNS} FROM pre_auth_keys WHERE key = ?");
+        let Some(pak) = sqlx::query_as::<_, PreAuthKey>(&query)
+            .bind(key)
+            .fetch_optional(&mut *tx)
+            .await?
         else {
             return Ok(None);
         };
@@ -146,30 +147,27 @@ impl Database {
     }
 
     pub async fn list_api_keys(&self) -> Result<Vec<ApiKey>> {
-        let rows = sqlx::query_as::<_, ApiKey>(
-            "SELECT id, prefix, hash, expiration, created_at FROM api_keys ORDER BY id",
-        )
-        .fetch_all(&self.pool)
-        .await?;
+        let query = format!("SELECT {API_KEY_COLUMNS} FROM api_keys ORDER BY id");
+        let rows = sqlx::query_as::<_, ApiKey>(&query)
+            .fetch_all(&self.pool)
+            .await?;
         Ok(rows)
     }
 
     pub async fn expire_api_key(&self, id_or_prefix: &str) -> Result<Option<ApiKey>> {
         let now = Utc::now();
         let existing = if let Ok(id) = id_or_prefix.parse::<i64>() {
-            sqlx::query_as::<_, ApiKey>(
-                "SELECT id, prefix, hash, expiration, created_at FROM api_keys WHERE id = ?",
-            )
-            .bind(id)
-            .fetch_optional(&self.pool)
-            .await?
+            let query = format!("SELECT {API_KEY_COLUMNS} FROM api_keys WHERE id = ?");
+            sqlx::query_as::<_, ApiKey>(&query)
+                .bind(id)
+                .fetch_optional(&self.pool)
+                .await?
         } else {
-            sqlx::query_as::<_, ApiKey>(
-                "SELECT id, prefix, hash, expiration, created_at FROM api_keys WHERE prefix = ?",
-            )
-            .bind(id_or_prefix)
-            .fetch_optional(&self.pool)
-            .await?
+            let query = format!("SELECT {API_KEY_COLUMNS} FROM api_keys WHERE prefix = ?");
+            sqlx::query_as::<_, ApiKey>(&query)
+                .bind(id_or_prefix)
+                .fetch_optional(&self.pool)
+                .await?
         };
         let Some(ak) = existing else {
             return Ok(None);

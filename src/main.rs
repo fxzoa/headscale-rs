@@ -355,10 +355,10 @@ async fn handle_apikeys_cmd(db: &Database, action: ApiKeyCommands) -> Result<()>
         ApiKeyCommands::Create { expiration_secs } => {
             let expiration =
                 expiration_secs.map(|s| chrono::Utc::now() + chrono::Duration::seconds(s));
-            let (prefix, plaintext, hash) = api::generate_api_key_pair();
-            let ak = db.create_api_key(&prefix, &hash, expiration).await?;
+            let key = api::generate_api_key_pair();
+            let ak = db.create_api_key(&key.prefix, &key.hash, expiration).await?;
             println!("prefix={}\tid={}", ak.prefix, ak.id);
-            println!("{plaintext}");
+            println!("{}", key.plaintext);
         }
         ApiKeyCommands::List => {
             for ak in db.list_api_keys().await? {

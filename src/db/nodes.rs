@@ -203,36 +203,54 @@ impl Database {
         };
 
         if let Some(existing) = self.get_node_by_machine_key(params.machine_key).await? {
-            let now = Utc::now();
-            sqlx::query(
-                "UPDATE nodes SET node_key = ?, disco_key = CASE WHEN ? != '' THEN ? ELSE disco_key END, hostname = ?, user_id = ?, ephemeral = ?, expiry = NULL, last_seen = ? WHERE id = ?",
-            )
-            .bind(params.node_key)
-            .bind(params.disco_key)
-            .bind(params.disco_key)
-            .bind(clean_hostname)
-            .bind(params.user_id)
-            .bind(params.ephemeral)
-            .bind(now)
-            .bind(existing.id)
-            .execute(&self.pool)
-            .await?;
-            return Ok(Node {
-                node_key: params.node_key.to_string(),
-                disco_key: if params.disco_key.is_empty() {
-                    existing.disco_key
-                } else {
-                    params.disco_key.to_string()
-                },
-                hostname: clean_hostname.to_string(),
-                user_id: params.user_id,
-                ephemeral: params.ephemeral,
-                expiry: None,
-                last_seen: now,
-                ..existing
-            });
+            return self
+                .update_existing_node(existing, clean_hostname, &params)
+                .await;
         }
+        self.insert_new_node(clean_hostname, &params).await
+    }
 
+    async fn update_existing_node(
+        &self,
+        existing: Node,
+        clean_hostname: &str,
+        params: &UpsertNodeParams<'_>,
+    ) -> Result<Node> {
+        let now = Utc::now();
+        sqlx::query(
+            "UPDATE nodes SET node_key = ?, disco_key = CASE WHEN ? != '' THEN ? ELSE disco_key END, hostname = ?, user_id = ?, ephemeral = ?, expiry = NULL, last_seen = ? WHERE id = ?",
+        )
+        .bind(params.node_key)
+        .bind(params.disco_key)
+        .bind(params.disco_key)
+        .bind(clean_hostname)
+        .bind(params.user_id)
+        .bind(params.ephemeral)
+        .bind(now)
+        .bind(existing.id)
+        .execute(&self.pool)
+        .await?;
+        Ok(Node {
+            node_key: params.node_key.to_string(),
+            disco_key: if params.disco_key.is_empty() {
+                existing.disco_key
+            } else {
+                params.disco_key.to_string()
+            },
+            hostname: clean_hostname.to_string(),
+            user_id: params.user_id,
+            ephemeral: params.ephemeral,
+            expiry: None,
+            last_seen: now,
+            ..existing
+        })
+    }
+
+    async fn insert_new_node(
+        &self,
+        clean_hostname: &str,
+        params: &UpsertNodeParams<'_>,
+    ) -> Result<Node> {
         let (ipv4, ipv6) = self.allocate_next_ips().await?;
         let now = Utc::now();
         let res = sqlx::query(

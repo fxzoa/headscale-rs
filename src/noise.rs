@@ -251,45 +251,10 @@ impl<T: AsyncRead + Unpin> AsyncRead for NoiseStream<T> {
                 return Poll::Ready(Ok(()));
             }
 
-            if this.raw_rx.len() >= HEADER_LEN {
-                let msg_type = this.raw_rx[0];
-                let payload_len = u16::from_be_bytes([this.raw_rx[1], this.raw_rx[2]]) as usize;
-                let total_len = HEADER_LEN + payload_len;
-
-                if msg_type != MSG_TYPE_RECORD {
-                    return Poll::Ready(Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        format!("unexpected noise record type: {msg_type}"),
-                    )));
-                }
-                if total_len > MAX_MESSAGE_SIZE {
-                    return Poll::Ready(Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        format!("noise record too large: {total_len}"),
-                    )));
-                }
-
-                if this.raw_rx.len() >= total_len {
-                    let frame = this.raw_rx.split_to(total_len);
-                    let ciphertext = &frame[HEADER_LEN..];
-                    if this.rx_nonce == u64::MAX {
-                        return Poll::Ready(Err(io::Error::other("rx cipher exhausted")));
-                    }
-                    let nonce_bytes = make_nonce(this.rx_nonce);
-                    this.rx_nonce += 1;
-
-                    let pt = this
-                        .rx_cipher
-                        .decrypt(Nonce::from_slice(&nonce_bytes), ciphertext)
-                        .map_err(|_| {
-                            io::Error::new(
-                                io::ErrorKind::InvalidData,
-                                "noise transport decryption failed",
-                            )
-                        })?;
-                    this.plaintext_rx.extend_from_slice(&pt);
-                    continue;
-                }
+            match try_decrypt_next_frame(this) {
+                Ok(true) => continue,
+                Ok(false) => {}
+                Err(err) => return Poll::Ready(Err(err)),
             }
 
             let mut tmp = [0u8; MAX_MESSAGE_SIZE];
@@ -313,6 +278,51 @@ impl<T: AsyncRead + Unpin> AsyncRead for NoiseStream<T> {
             }
         }
     }
+}
+
+fn try_decrypt_next_frame<T>(stream: &mut NoiseStream<T>) -> io::Result<bool> {
+    if stream.raw_rx.len() < HEADER_LEN {
+        return Ok(false);
+    }
+    let msg_type = stream.raw_rx[0];
+    let payload_len = u16::from_be_bytes([stream.raw_rx[1], stream.raw_rx[2]]) as usize;
+    let total_len = HEADER_LEN + payload_len;
+
+    if msg_type != MSG_TYPE_RECORD {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("unexpected noise record type: {msg_type}"),
+        ));
+    }
+    if total_len > MAX_MESSAGE_SIZE {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("noise record too large: {total_len}"),
+        ));
+    }
+    if stream.raw_rx.len() < total_len {
+        return Ok(false);
+    }
+
+    let frame = stream.raw_rx.split_to(total_len);
+    let ciphertext = &frame[HEADER_LEN..];
+    if stream.rx_nonce == u64::MAX {
+        return Err(io::Error::other("rx cipher exhausted"));
+    }
+    let nonce_bytes = make_nonce(stream.rx_nonce);
+    stream.rx_nonce += 1;
+
+    let pt = stream
+        .rx_cipher
+        .decrypt(Nonce::from_slice(&nonce_bytes), ciphertext)
+        .map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "noise transport decryption failed",
+            )
+        })?;
+    stream.plaintext_rx.extend_from_slice(&pt);
+    Ok(true)
 }
 
 impl<T: AsyncWrite + Unpin> AsyncWrite for NoiseStream<T> {

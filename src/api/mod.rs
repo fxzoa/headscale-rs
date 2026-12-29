@@ -71,7 +71,7 @@ impl AppState {
         if !became_offline {
             return;
         }
-        let _ = self.map_updates_tx.send(());
+        self.notify_map_update();
         if is_ephemeral {
             let db = self.db.clone();
             let online_nodes = self.online_nodes.clone();
@@ -91,6 +91,16 @@ impl AppState {
             });
         }
     }
+
+    pub fn notify_map_update(&self) {
+        let _ = self.map_updates_tx.send(());
+    }
+}
+
+pub struct GeneratedApiKey {
+    pub prefix: String,
+    pub plaintext: String,
+    pub hash: String,
 }
 
 pub fn hash_api_key(plaintext: &str) -> String {
@@ -99,14 +109,18 @@ pub fn hash_api_key(plaintext: &str) -> String {
     hex::encode(hasher.finalize())
 }
 
-pub fn generate_api_key_pair() -> (String, String, String) {
+pub fn generate_api_key_pair() -> GeneratedApiKey {
     let mut raw = [0u8; 24];
     rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut raw);
     let hex_part = hex::encode(raw);
     let prefix = format!("hskey-api-{}", &hex_part[..8]);
     let plaintext = format!("hskey-api-{hex_part}");
     let hash = hash_api_key(&plaintext);
-    (prefix, plaintext, hash)
+    GeneratedApiKey {
+        prefix,
+        plaintext,
+        hash,
+    }
 }
 
 pub fn generate_preauth_key() -> String {

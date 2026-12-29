@@ -271,7 +271,7 @@ pub(crate) async fn web_register_approve(
     }
 
     let _ = state.pending_auths.complete(&auth_id, user.id).await;
-    let _ = state.map_updates_tx.send(());
+    state.notify_map_update();
 
     tracing::info!(
         node_id = node.id,

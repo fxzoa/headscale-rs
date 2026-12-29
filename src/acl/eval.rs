@@ -14,21 +14,41 @@ use crate::db::{Node, User};
 fn collect_other_node_ids(
     allowed_peers: &mut HashSet<i64>,
     target_id: i64,
-    wildcard: bool,
-    node_ids: &HashSet<i64>,
+    resolved: &ResolvedAlias,
     all_nodes: &[Node],
 ) {
-    if wildcard {
+    if resolved.wildcard {
         for n in all_nodes {
             if n.id != target_id {
                 allowed_peers.insert(n.id);
             }
         }
     } else {
-        for id in node_ids {
+        for id in &resolved.node_ids {
             if *id != target_id {
                 allowed_peers.insert(*id);
             }
+        }
+    }
+}
+
+fn append_dst_port_ranges(
+    out: &mut Vec<NetPortRange>,
+    wildcard: bool,
+    target: &Node,
+    ports: &[PortRange],
+) {
+    let target_ips = if wildcard {
+        vec!["*".to_string()]
+    } else {
+        vec![target.ipv4.clone(), target.ipv6.clone()]
+    };
+    for tip in target_ips {
+        for pr in ports {
+            out.push(NetPortRange {
+                ip: tip.clone(),
+                ports: pr.clone(),
+            });
         }
     }
 }
@@ -54,7 +74,7 @@ pub(super) fn compile_acl_rule(
     let src_ips = if src.wildcard {
         vec!["*".to_string()]
     } else {
-        src.ips
+        src.ips.clone()
     };
     if src_ips.is_empty() {
         return None;
@@ -72,37 +92,11 @@ pub(super) fn compile_acl_rule(
         let target_is_dst = resolved.wildcard || resolved.node_ids.contains(&target.id);
 
         if target_is_src {
-            collect_other_node_ids(
-                allowed_peers,
-                target.id,
-                resolved.wildcard,
-                &resolved.node_ids,
-                ctx.all_nodes,
-            );
+            collect_other_node_ids(allowed_peers, target.id, &resolved, ctx.all_nodes);
         }
-
         if target_is_dst {
-            collect_other_node_ids(
-                allowed_peers,
-                target.id,
-                src.wildcard,
-                &src.node_ids,
-                ctx.all_nodes,
-            );
-
-            let target_ips = if resolved.wildcard {
-                vec!["*".to_string()]
-            } else {
-                vec![target.ipv4.clone(), target.ipv6.clone()]
-            };
-            for tip in target_ips {
-                for pr in &ports {
-                    dst_ports_for_target.push(NetPortRange {
-                        ip: tip.clone(),
-                        ports: pr.clone(),
-                    });
-                }
-            }
+            collect_other_node_ids(allowed_peers, target.id, &src, ctx.all_nodes);
+            append_dst_port_ranges(&mut dst_ports_for_target, resolved.wildcard, target, &ports);
         }
     }
 

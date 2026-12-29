@@ -98,7 +98,7 @@ pub(super) async fn delete_node(
     if !deleted {
         return Err(ApiError::not_found("node not found"));
     }
-    let _ = state.map_updates_tx.send(());
+    state.notify_map_update();
     Ok((
         StatusCode::OK,
         Json(serde_json::json!({ "deleted": true, "id": id })),
@@ -126,7 +126,7 @@ pub(super) async fn register_node(
         )
         .await
         .map_err(|e| ApiError::internal(e.to_string()))?;
-    let _ = state.map_updates_tx.send(());
+    state.notify_map_update();
     Ok((StatusCode::OK, Json(serde_json::json!({ "node": node }))))
 }
 
@@ -149,7 +149,7 @@ pub(super) async fn reload_derp_map(State(state): State<Arc<AppState>>) -> impl 
         let mut guard = state.derp_map.write().await;
         *guard = latest;
     }
-    let _ = state.map_updates_tx.send(());
+    state.notify_map_update();
     (
         StatusCode::OK,
         Json(serde_json::json!({ "status": "reloaded", "regions": region_count })),
@@ -172,7 +172,7 @@ pub(super) async fn reload_policy(State(state): State<Arc<AppState>>) -> Result<
         let mut guard = state.acl.write().await;
         *guard = new_engine;
     }
-    let _ = state.map_updates_tx.send(());
+    state.notify_map_update();
     Ok((
         StatusCode::OK,
         Json(serde_json::json!({ "status": "reloaded", "policy": summary })),
@@ -213,7 +213,7 @@ async fn update_route_state(
         .await
         .map_err(|e| ApiError::internal(e.to_string()))?
         .ok_or_else(|| ApiError::not_found("route not found"))?;
-    let _ = state.map_updates_tx.send(());
+    state.notify_map_update();
     Ok((StatusCode::OK, Json(serde_json::json!({ "route": route }))))
 }
 
@@ -226,7 +226,7 @@ pub(super) async fn enable_node_routes(
         .set_node_routes_enabled(node_id, true)
         .await
         .map_err(|e| ApiError::internal(e.to_string()))?;
-    let _ = state.map_updates_tx.send(());
+    state.notify_map_update();
     Ok((
         StatusCode::OK,
         Json(serde_json::json!({ "node_id": node_id, "enabled_routes": updated })),
@@ -287,7 +287,7 @@ pub(super) async fn rename_user(
         .await
         .map_err(|e| ApiError::bad_request(e.to_string()))?
         .ok_or_else(|| ApiError::not_found("user not found"))?;
-    let _ = state.map_updates_tx.send(());
+    state.notify_map_update();
     Ok((StatusCode::OK, Json(serde_json::json!({ "user": user }))))
 }
 
@@ -384,7 +384,7 @@ pub(super) async fn rename_node(
         .await
         .map_err(|e| ApiError::bad_request(e.to_string()))?
         .ok_or_else(|| ApiError::not_found("node not found"))?;
-    let _ = state.map_updates_tx.send(());
+    state.notify_map_update();
     Ok((StatusCode::OK, Json(serde_json::json!({ "node": node }))))
 }
 
@@ -405,7 +405,7 @@ pub(super) async fn move_node(
         .await
         .map_err(|e| ApiError::internal(e.to_string()))?
         .ok_or_else(|| ApiError::not_found("node not found"))?;
-    let _ = state.map_updates_tx.send(());
+    state.notify_map_update();
     Ok((StatusCode::OK, Json(serde_json::json!({ "node": node }))))
 }
 
@@ -421,7 +421,7 @@ pub(super) async fn expire_node(
         .await
         .map_err(|e| ApiError::internal(e.to_string()))?
         .ok_or_else(|| ApiError::not_found("node not found"))?;
-    let _ = state.map_updates_tx.send(());
+    state.notify_map_update();
     Ok((StatusCode::OK, Json(serde_json::json!({ "node": node }))))
 }
 
@@ -442,15 +442,15 @@ pub(super) async fn create_api_key(
     req: Option<Json<ExpiryRequest>>,
 ) -> Result<impl IntoResponse, ApiError> {
     let expiration = req.and_then(|Json(r)| r.expiration);
-    let (prefix, plaintext, hash) = generate_api_key_pair();
+    let key = generate_api_key_pair();
     let ak = state
         .db
-        .create_api_key(&prefix, &hash, expiration)
+        .create_api_key(&key.prefix, &key.hash, expiration)
         .await
         .map_err(|e| ApiError::internal(e.to_string()))?;
     Ok((
         StatusCode::CREATED,
-        Json(serde_json::json!({ "apiKey": plaintext, "meta": ak })),
+        Json(serde_json::json!({ "apiKey": key.plaintext, "meta": ak })),
     ))
 }
 
@@ -535,6 +535,6 @@ pub(super) async fn set_node_tags(
         .await
         .map_err(|e| ApiError::internal(e.to_string()))?
         .ok_or_else(|| ApiError::not_found("node not found"))?;
-    let _ = state.map_updates_tx.send(());
+    state.notify_map_update();
     Ok((StatusCode::OK, Json(serde_json::json!({ "node": updated }))))
 }

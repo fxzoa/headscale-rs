@@ -319,7 +319,7 @@ async fn commit_and_authorize_node(
         .await
         .ok()
         .flatten();
-    let _ = session.app.map_updates_tx.send(());
+    session.app.notify_map_update();
     Json(authorized_register_response(
         &session.app.config.dns.base_domain,
         user.as_ref(),
