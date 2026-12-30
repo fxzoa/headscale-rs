@@ -14,10 +14,19 @@ dns:
     - 1.1.1.1
 derp:
   urls: []
-  paths:
-    - ./derp.yaml
-  auto_update_enabled: true
+  paths: []
+  auto_update_enabled: false
   update_frequency_secs: 86400
+embedded_derp:
+  enabled: true
+  stun_enabled: true
+  stun_port: 3478
+  verify_clients: true
+  region_id: 900
+  region_code: self
+  region_name: Self-Hosted Embedded DERP (headscale-rs)
+  # hostname: hs.example.com  # defaults to host of server_url
+  derp_port: 443
 web_login:
   # Fail-closed by default: set enabled: true AND configure admin_token (or HEADSCALE_WEB_ADMIN_TOKEN env)
   enabled: false

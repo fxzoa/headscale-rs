@@ -26,10 +26,10 @@ pub struct Config {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EmbeddedDerpConfig {
-    /// Disabled by default when using an external `derper` process.
-    #[serde(default)]
+    /// Enabled by default to serve DERP/STUN directly from headscale-rs.
+    #[serde(default = "default_true")]
     pub enabled: bool,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub stun_enabled: bool,
     #[serde(default = "default_stun_port")]
     pub stun_port: u16,
@@ -51,8 +51,8 @@ pub struct EmbeddedDerpConfig {
 impl Default for EmbeddedDerpConfig {
     fn default() -> Self {
         Self {
-            enabled: false,
-            stun_enabled: false,
+            enabled: true,
+            stun_enabled: true,
             stun_port: default_stun_port(),
             verify_clients: true,
             region_id: default_embedded_derp_region_id(),
@@ -160,8 +160,8 @@ impl Default for DerpConfig {
     fn default() -> Self {
         Self {
             urls: Vec::new(),
-            paths: vec!["./derp.yaml".to_string()],
-            auto_update_enabled: true,
+            paths: Vec::new(),
+            auto_update_enabled: false,
             update_frequency_secs: default_derp_update_secs(),
         }
     }
