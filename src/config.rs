@@ -159,8 +159,8 @@ pub struct DerpConfig {
 impl Default for DerpConfig {
     fn default() -> Self {
         Self {
-            urls: vec!["https://controlplane.tailscale.com/derpmap/default".to_string()],
-            paths: Vec::new(),
+            urls: Vec::new(),
+            paths: vec!["./derp.yaml".to_string()],
             auto_update_enabled: true,
             update_frequency_secs: default_derp_update_secs(),
         }

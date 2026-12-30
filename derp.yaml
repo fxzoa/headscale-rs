@@ -1,0 +1,11 @@
+Regions:
+  "900":
+    RegionID: 900
+    RegionCode: self
+    RegionName: Self-Hosted DERP (vm-nanbjbank)
+    Nodes:
+      - Name: 900a
+        RegionID: 900
+        HostName: hs.btczoa.app
+        DERPPort: 443
+        STUNPort: 3478
