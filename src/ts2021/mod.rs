@@ -41,52 +41,9 @@ pub async fn ts2021_upgrade_handler(
     State(state): State<Arc<AppState>>,
     req: Request<Body>,
 ) -> impl IntoResponse {
-    let upgrade_hdr = req
-        .headers()
-        .get(header::UPGRADE)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-    if !upgrade_hdr.eq_ignore_ascii_case(UPGRADE_HEADER_VALUE) {
-        return (
-            StatusCode::BAD_REQUEST,
-            format!("expected Upgrade: {UPGRADE_HEADER_VALUE}"),
-        )
-            .into_response();
-    }
-
-    let Some(init_b64) = req
-        .headers()
-        .get(HANDSHAKE_HEADER_NAME)
-        .and_then(|v| v.to_str().ok())
-        .map(str::to_owned)
-    else {
-        return (
-            StatusCode::BAD_REQUEST,
-            format!("missing {HANDSHAKE_HEADER_NAME} header"),
-        )
-            .into_response();
-    };
-
-    let init_bytes = match BASE64.decode(init_b64.trim()) {
-        Ok(bytes) if bytes.len() == INITIATION_LEN => bytes,
-        Ok(bytes) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                format!(
-                    "invalid handshake payload length: got {}, expected {}",
-                    bytes.len(),
-                    INITIATION_LEN
-                ),
-            )
-                .into_response();
-        }
-        Err(err) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                format!("invalid base64 in {HANDSHAKE_HEADER_NAME}: {err}"),
-            )
-                .into_response();
-        }
+    let init_bytes = match extract_handshake_init(req.headers()) {
+        Ok(bytes) => bytes,
+        Err(resp) => return resp,
     };
 
     tracing::info!(
@@ -95,6 +52,61 @@ pub async fn ts2021_upgrade_handler(
     );
 
     let on_upgrade = hyper::upgrade::on(req);
+    spawn_noise_h2_session(state, on_upgrade, init_bytes);
+    switching_protocols_response()
+}
+
+fn extract_handshake_init(
+    headers: &axum::http::HeaderMap,
+) -> Result<Vec<u8>, axum::response::Response> {
+    let upgrade_hdr = headers
+        .get(header::UPGRADE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    if !upgrade_hdr.eq_ignore_ascii_case(UPGRADE_HEADER_VALUE) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            format!("expected Upgrade: {UPGRADE_HEADER_VALUE}"),
+        )
+            .into_response());
+    }
+
+    let Some(init_b64) = headers
+        .get(HANDSHAKE_HEADER_NAME)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned)
+    else {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            format!("missing {HANDSHAKE_HEADER_NAME} header"),
+        )
+            .into_response());
+    };
+
+    match BASE64.decode(init_b64.trim()) {
+        Ok(bytes) if bytes.len() == INITIATION_LEN => Ok(bytes),
+        Ok(bytes) => Err((
+            StatusCode::BAD_REQUEST,
+            format!(
+                "invalid handshake payload length: got {}, expected {}",
+                bytes.len(),
+                INITIATION_LEN
+            ),
+        )
+            .into_response()),
+        Err(err) => Err((
+            StatusCode::BAD_REQUEST,
+            format!("invalid base64 in {HANDSHAKE_HEADER_NAME}: {err}"),
+        )
+            .into_response()),
+    }
+}
+
+fn spawn_noise_h2_session(
+    state: Arc<AppState>,
+    on_upgrade: hyper::upgrade::OnUpgrade,
+    init_bytes: Vec<u8>,
+) {
     tokio::spawn(async move {
         let upgraded = match on_upgrade.await {
             Ok(u) => u,
@@ -142,7 +154,9 @@ pub async fn ts2021_upgrade_handler(
             );
         }
     });
+}
 
+fn switching_protocols_response() -> axum::response::Response {
     match Response::builder()
         .status(StatusCode::SWITCHING_PROTOCOLS)
         .header(header::UPGRADE, HeaderValue::from_static(UPGRADE_HEADER_VALUE))
